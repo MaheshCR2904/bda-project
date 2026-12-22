@@ -1,0 +1,153 @@
+# Central application settings for Urban Heat Intelligence & Environmental Inequality Analytics.
+# Environment-specific overrides may be supplied via a local .env file or OS environment variables.
+
+project:
+  name: "Urban Heat Intelligence & Environmental Inequality Analytics"
+  short_name: "urban-heat-intelligence"
+  version: "0.2.0"
+  phase: "Phase 2 - Multi-Source Data Ingestion Module"
+
+application:
+  environment: "development" # development | staging | production
+  default_city: "bengaluru"
+  default_country: "India"
+
+hdfs:
+  enabled: true
+  namenode_host: "localhost"
+  namenode_port: 9000
+  default_fs: "hdfs://localhost:9000"
+  webhdfs_port: 9870
+  base_path: "/user/urban_heat_intelligence"
+  replication_factor: 1
+
+spark:
+  app_name: "UrbanHeatIntelligence"
+  master: "local[*]"
+  timezone: "UTC"
+
+logging:
+  level: "INFO"
+  directory: "logs"
+  app_log_file: "logs/app.log"
+  env_check_log_file: "logs/environment_check.log"
+  format: "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
+  date_format: "%Y-%m-%d %H:%M:%S"
+  max_bytes: 5242880
+  backup_count: 3
+
+paths:
+  data_dir: "data"
+  raw_dir: "data/raw"
+  cleaned_dir: "data/cleaned"
+  processed_dir: "data/processed"
+  external_dir: "data/external"
+  logs_dir: "logs"
+
+backend:
+  host: "127.0.0.1"
+  port: 8000
+  reload: false
+  api_prefix: "/api"
+  cors_origins:
+    - "http://localhost:5173"
+    - "http://127.0.0.1:5173"
+
+ingestion:
+  default_city: "bengaluru"
+  download_dir: "data/raw"
+  metadata_dir: "data/raw/metadata"
+  report_file: "data/raw/metadata/ingestion_report.json"
+  date_range:
+    start_date: "2020-03-01"
+    end_date: "2020-03-31"
+  http:
+    request_timeout_seconds: 30
+    retry_count: 3
+    retry_delay_seconds: 2.0
+    backoff_factor: 2.0
+    chunk_size_bytes: 65536
+    max_file_size_bytes: 104857600
+    user_agent: "UrbanHeatIntelligence/0.2 (MCA Big Data Research Project)"
+  rate_limits:
+    default_min_interval_seconds: 1.0
+    overpass_min_interval_seconds: 5.0
+    earthdata_min_interval_seconds: 1.0
+    cds_min_interval_seconds: 2.0
+    worldpop_min_interval_seconds: 1.0
+  sources:
+    landsat:
+      enabled: true
+      provider: "USGS Landsat Collection 2 STAC & M2M"
+      stac_search_url: "https://landsatlook.usgs.gov/stac-server/search"
+      collection: "landsat-c2l2-st"
+      processing_level: "L2SP"
+      spatial_resolution: "30m multispectral / 100m thermal resampled to 30m"
+      temporal_resolution: "16-day revisit (8-day combined Landsat 8/9)"
+      max_cloud_cover_pct: 20
+      max_items: 5
+      requires_auth: true
+      auth_env_vars:
+        - "USGS_EROS_USERNAME"
+        - "USGS_EROS_TOKEN"
+      license_attribution: "USGS / NASA Landsat Collection 2 (Public Domain)"
+    modis:
+      enabled: true
+      provider: "NASA LP DAAC / Earthdata CMR"
+      cmr_granules_url: "https://cmr.earthdata.nasa.gov/search/granules.json"
+      product_id: "MOD11A2"
+      collection_version: "061"
+      processing_level: "L3"
+      spatial_resolution: "1000m (1 km Sinusoidal grid)"
+      temporal_resolution: "8-day composite"
+      max_granules: 4
+      requires_auth: true
+      auth_env_vars:
+        - "NASA_EARTHDATA_TOKEN"
+      license_attribution: "NASA LP DAAC MODIS Collection 6.1 (Open Data)"
+    era5:
+      enabled: true
+      provider: "Copernicus Climate Data Store (CDS API)"
+      dataset_id: "reanalysis-era5-single-levels"
+      api_url: "https://cds.climate.copernicus.eu/api"
+      variables:
+        - "2m_temperature"
+        - "total_precipitation"
+        - "10m_u_component_of_wind"
+        - "10m_v_component_of_wind"
+        - "surface_solar_radiation_downwards"
+      output_format: "netcdf"
+      spatial_resolution: "0.25 deg (~27.8 km)"
+      temporal_resolution: "hourly"
+      max_days_per_request: 31
+      requires_auth: true
+      auth_env_vars:
+        - "CDS_API_KEY"
+      license_attribution: "Copernicus Climate Change Service (C3S) ERA5 License"
+    worldpop:
+      enabled: true
+      provider: "WorldPop Open Spatial Demographic Data"
+      api_url: "https://www.worldpop.org/rest/data/pop/wpgpunadj"
+      dataset_year: 2020
+      spatial_resolution: "100m (3 arc-seconds)"
+      temporal_resolution: "annual"
+      requires_auth: false
+      auth_env_vars: []
+      max_file_size_bytes: 262144000
+      license_attribution: "WorldPop (CC BY 4.0)"
+    openstreetmap:
+      enabled: true
+      provider: "OpenStreetMap Overpass API"
+      overpass_url: "https://overpass-api.de/api/interpreter"
+      output_format: "json"
+      timeout_seconds: 60
+      max_response_bytes: 52428800
+      feature_groups:
+        - "buildings"
+        - "roads"
+        - "landuse"
+        - "green_spaces"
+        - "water_bodies"
+      requires_auth: false
+      auth_env_vars: []
+      license_attribution: "OpenStreetMap contributors (ODbL 1.0)"

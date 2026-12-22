@@ -1,0 +1,61 @@
+# City registry for Urban Heat Intelligence & Environmental Inequality Analytics.
+# All geographic fields that require official boundary verification are marked as placeholders.
+# Do not replace placeholders with unverified coordinates or synthetic boundaries.
+
+default_city: "bengaluru"
+
+cities:
+  bengaluru:
+    id: "bengaluru"
+    name: "Bengaluru"
+    state: "Karnataka"
+    country: "India"
+    country_code: "IN"
+    timezone: "Asia/Kolkata"
+    enabled: true
+    hdfs_subdir: "bengaluru"
+    geography:
+      crs: "EPSG:4326"
+      utm_zone_crs: "PLACEHOLDER_VERIFY_UTM_EPSG"
+      bounding_box:
+        min_lon: null
+        min_lat: null
+        max_lon: null
+        max_lat: null
+        status: "PLACEHOLDER_REQUIRES_VERIFIED_BOUNDARY"
+      centroid:
+        lat: null
+        lon: null
+        status: "PLACEHOLDER_REQUIRES_VERIFIED_COORDINATES"
+      administrative_boundary_source: "PLACEHOLDER_OFFICIAL_BBMP_OR_GADM_BOUNDARY"
+    data_sources:
+      landsat_enabled: true
+      modis_enabled: true
+      era5_enabled: true
+      worldpop_enabled: true
+      osm_enabled: true
+
+  # Example template for onboarding additional Indian cities in future phases:
+  # hyderabad:
+  #   id: "hyderabad"
+  #   name: "Hyderabad"
+  #   state: "Telangana"
+  #   country: "India"
+  #   country_code: "IN"
+  #   timezone: "Asia/Kolkata"
+  #   enabled: false
+  #   hdfs_subdir: "hyderabad"
+  #   geography:
+  #     crs: "EPSG:4326"
+  #     utm_zone_crs: "PLACEHOLDER_VERIFY_UTM_EPSG"
+  #     bounding_box:
+  #       min_lon: null
+  #       min_lat: null
+  #       max_lon: null
+  #       max_lat: null
+  #       status: "PLACEHOLDER_REQUIRES_VERIFIED_BOUNDARY"
+  #     centroid:
+  #       lat: null
+  #       lon: null
+  #       status: "PLACEHOLDER_REQUIRES_VERIFIED_COORDINATES"
+  #     administrative_boundary_source: "PLACEHOLDER_OFFICIAL_MUNICIPAL_BOUNDARY"
