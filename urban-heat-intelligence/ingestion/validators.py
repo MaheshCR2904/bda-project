@@ -164,7 +164,10 @@ def _is_closed_ring_valid(coords: list[tuple[float, float]]) -> bool:
     distinct = set(coords[:-1])
     if len(distinct) < 3:
         return False
-    if importlib.util.find_spec("shapely.geometry") is not None:
+    if (
+        importlib.util.find_spec("shapely") is not None
+        and importlib.util.find_spec("shapely.geometry") is not None
+    ):
         polygon_cls = importlib.import_module("shapely.geometry").Polygon
         poly = polygon_cls(coords)
         return bool(not poly.is_empty and poly.is_valid and poly.area > 0.0)
@@ -175,7 +178,10 @@ def _are_segments_stitchable_to_ring(segments: list[list[tuple[float, float]]]) 
     """Verify whether open way segments can connect end-to-end into closed ring(s)."""
     if not segments:
         return False
-    if importlib.util.find_spec("shapely.ops") is not None:
+    if (
+        importlib.util.find_spec("shapely") is not None
+        and importlib.util.find_spec("shapely.ops") is not None
+    ):
         linestring_cls = importlib.import_module("shapely.geometry").LineString
         ops = importlib.import_module("shapely.ops")
         lines = [linestring_cls(seg) for seg in segments if len(seg) >= 2]

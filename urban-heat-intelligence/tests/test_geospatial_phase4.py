@@ -23,6 +23,7 @@ from analytics.temporal import (
 from config.loader import get_analytics_settings, get_cities, get_geospatial_settings
 from geospatial.crs import derive_utm_crs_from_lon_lat, resolve_city_metric_crs
 from geospatial.gates import (
+    _is_verified_boundary_source,
     are_core_geospatial_libs_available,
     check_real_data_activation,
 )
@@ -67,7 +68,7 @@ def test_phase4_configuration_loads_safely() -> None:
 
 
 def test_activation_gate_blocks_unverified_bengaluru_and_missing_data(tmp_path: Path) -> None:
-    """Verify real-data activation gate blocks execution when placeholders or missing data exist."""
+    """Verify boundary gate passes for validated Bengaluru config while missing datasets stay blocked."""
     empty_store = MetadataStore(tmp_path / "empty_meta")
     gate = check_real_data_activation(
         city_id="bengaluru",
@@ -76,8 +77,29 @@ def test_activation_gate_blocks_unverified_bengaluru_and_missing_data(tmp_path: 
     )
     assert gate.ready is False
     assert gate.status == "blocked"
-    assert any("bounding_box" in b for b in gate.blockers)
+    assert not any("bounding_box" in b for b in gate.blockers)
+    assert not any("Administrative boundary" in b for b in gate.blockers)
     assert any("No validated Phase 2 dataset" in b for b in gate.blockers)
+
+    # An unverified placeholder city configuration must still be blocked on boundary & bbox.
+    placeholder_city = copy.deepcopy(get_cities()["cities"]["bengaluru"])
+    placeholder_city["geography"]["administrative_boundary_source"] = "PLACEHOLDER_BOUNDARY"
+    placeholder_city["geography"]["bounding_box"] = {
+        "min_lon": None,
+        "min_lat": None,
+        "max_lon": None,
+        "max_lat": None,
+        "status": "PLACEHOLDER_REQUIRES_VERIFIED_BOUNDARY",
+    }
+    placeholder_gate = check_real_data_activation(
+        city_id="bengaluru",
+        metadata_store=empty_store,
+        city_config=placeholder_city,
+        require_geospatial_libs=False,
+    )
+    assert placeholder_gate.ready is False
+    assert any("bounding_box" in b for b in placeholder_gate.blockers)
+    assert any("Administrative boundary" in b for b in placeholder_gate.blockers)
 
     res = run_phase4_geospatial_analytics(
         city_id="bengaluru",
@@ -86,6 +108,31 @@ def test_activation_gate_blocks_unverified_bengaluru_and_missing_data(tmp_path: 
     )
     assert res["status"] in {"blocked", "unavailable"}
     assert not (tmp_path / "should_not_write").exists()
+
+
+@requires_geospatial
+def test_validated_bengaluru_boundary_file_and_crs_gate() -> None:
+    """Verify the configured Greater Bengaluru 2025 validated GeoJSON satisfies boundary & CRS checks."""
+    import hashlib
+    gpd = importlib.import_module("geopandas")
+    from config.loader import get_city_config, resolve_project_path
+
+    city_cfg = get_city_config("bengaluru")
+    ok, err = _is_verified_boundary_source(city_cfg)
+    assert ok is True
+    assert err is None
+    assert resolve_city_metric_crs(city_cfg) == "EPSG:32643"
+
+    boundary_path = resolve_project_path(city_cfg["geography"]["administrative_boundary_source"])
+    sha = hashlib.sha256(boundary_path.read_bytes()).hexdigest()
+    assert sha == "73e189d2815a92427d163e2d978f128f67019574e4c49ce219bde4d10070cfb2"
+
+    gdf = gpd.read_file(boundary_path)
+    assert str(gdf.crs) == "EPSG:4326"
+    assert len(gdf) == 369
+    assert int((~gdf.geometry.is_valid).sum()) == 0
+    assert int(gdf.geometry.is_empty.sum()) == 0
+    assert gdf["ward_key"].nunique(dropna=False) == 369
 
 
 def test_hdfs_publish_refuses_when_activation_gate_blocked(tmp_path: Path) -> None:

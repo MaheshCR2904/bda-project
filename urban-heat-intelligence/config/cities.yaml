@@ -1,6 +1,5 @@
 # City registry for Urban Heat Intelligence & Environmental Inequality Analytics.
-# All geographic fields that require official boundary verification are marked as placeholders.
-# Do not replace placeholders with unverified coordinates or synthetic boundaries.
+# All geographic fields for future cities must remain placeholders until validated.
 
 default_city: "bengaluru"
 
@@ -16,18 +15,30 @@ cities:
     hdfs_subdir: "bengaluru"
     geography:
       crs: "EPSG:4326"
-      utm_zone_crs: "PLACEHOLDER_VERIFY_UTM_EPSG"
+      utm_zone_crs: "EPSG:32643"
       bounding_box:
-        min_lon: null
-        min_lat: null
-        max_lon: null
-        max_lat: null
-        status: "PLACEHOLDER_REQUIRES_VERIFIED_BOUNDARY"
+        min_lon: 77.4598797303818
+        min_lat: 12.8334905180039
+        max_lon: 77.7840638685349
+        max_lat: 13.1426195873817
+        status: "VALIDATED_GEOMETRY_PENDING_LICENCE_VERIFICATION"
       centroid:
-        lat: null
-        lon: null
-        status: "PLACEHOLDER_REQUIRES_VERIFIED_COORDINATES"
-      administrative_boundary_source: "PLACEHOLDER_OFFICIAL_BBMP_OR_GADM_BOUNDARY"
+        lat: 12.976321804198292
+        lon: 77.60298712021545
+        status: "VALIDATED_FROM_PROPOSED_GBA_2025_WARDS"
+      administrative_boundary_source: "data/external/greater_bengaluru_wards_2025_validated.geojson"
+      boundary_dataset_name: "Proposed 2025 Greater Bengaluru Authority ward dataset"
+      boundary_vintage: "2025"
+      boundary_feature_count: 369
+      ward_id_field: "ward_key"
+      boundary_metadata_file: "data/external/greater_bengaluru_boundary_metadata.json"
+      original_source_file: "data/external/greater_bengaluru_wards_2025.geojson"
+      original_source_sha256: "53733db2674e9e1283dcc57172945b3b1963d2c25d84e57f571e49d3880af11e"
+      validated_file_sha256: "73e189d2815a92427d163e2d978f128f67019574e4c49ce219bde4d10070cfb2"
+      boundary_authority_note: >-
+        Proposed 2025 Greater Bengaluru Authority ward dataset (not an officially
+        verified BBMP boundary). Independent source authority and licence
+        verification remain pending.
     data_sources:
       landsat_enabled: true
       modis_enabled: true

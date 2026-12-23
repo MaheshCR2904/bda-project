@@ -15,6 +15,7 @@ from config.loader import (
     get_cities,
     get_city_config,
     get_settings,
+    resolve_project_path,
     validate_cors_origins,
 )
 from config.logging_config import setup_logging
@@ -60,8 +61,8 @@ def test_settings_configuration_loads_cleanly() -> None:
     assert "*" not in settings["backend"]["cors_origins"]
 
 
-def test_cities_configuration_has_bengaluru_with_placeholders() -> None:
-    """Verify cities.yaml defines Bengaluru and uses explicit placeholders for unverified bounds."""
+def test_cities_configuration_has_validated_bengaluru_boundary() -> None:
+    """Verify cities.yaml configures Bengaluru with the validated 2025 GBA ward boundary."""
     cities = get_cities()
     assert cities["default_city"] == "bengaluru"
 
@@ -69,9 +70,31 @@ def test_cities_configuration_has_bengaluru_with_placeholders() -> None:
     assert bengaluru["name"] == "Bengaluru"
     assert bengaluru["state"] == "Karnataka"
     assert bengaluru["country"] == "India"
-    assert "PLACEHOLDER" in bengaluru["geography"]["bounding_box"]["status"]
-    assert bengaluru["geography"]["bounding_box"]["min_lat"] is None
-    assert "PLACEHOLDER" in bengaluru["geography"]["centroid"]["status"]
+
+    geo = bengaluru["geography"]
+    assert geo["crs"] == "EPSG:4326"
+    assert geo["utm_zone_crs"] == "EPSG:32643"
+
+    bbox = geo["bounding_box"]
+    assert "PLACEHOLDER" not in bbox["status"]
+    assert bbox["min_lon"] == pytest.approx(77.4598797303818)
+    assert bbox["min_lat"] == pytest.approx(12.8334905180039)
+    assert bbox["max_lon"] == pytest.approx(77.7840638685349)
+    assert bbox["max_lat"] == pytest.approx(13.1426195873817)
+    assert bbox["min_lon"] < bbox["max_lon"]
+    assert bbox["min_lat"] < bbox["max_lat"]
+
+    centroid = geo["centroid"]
+    assert "PLACEHOLDER" not in centroid["status"]
+    assert centroid["lon"] == pytest.approx(77.60298712021545)
+    assert centroid["lat"] == pytest.approx(12.976321804198292)
+
+    boundary_rel = geo["administrative_boundary_source"]
+    assert boundary_rel == "data/external/greater_bengaluru_wards_2025_validated.geojson"
+    assert resolve_project_path(boundary_rel).is_file()
+    note = str(geo.get("boundary_authority_note", "")).lower()
+    assert "proposed 2025 greater bengaluru authority" in note
+    assert "pending" in note
 
 
 def test_production_rejects_wildcard_cors() -> None:
