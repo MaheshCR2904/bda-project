@@ -4,8 +4,8 @@
 project:
   name: "Urban Heat Intelligence & Environmental Inequality Analytics"
   short_name: "urban-heat-intelligence"
-  version: "0.2.0"
-  phase: "Phase 2 - Multi-Source Data Ingestion Module"
+  version: "0.6.0"
+  phase: "Phase 6 - Cooling Priority Ranking & Intervention Planning"
 
 application:
   environment: "development" # development | staging | production
@@ -20,11 +20,115 @@ hdfs:
   webhdfs_port: 9870
   base_path: "/user/urban_heat_intelligence"
   replication_factor: 1
+  command_timeout_seconds: 30
+  upload_retries: 2
+  retry_delay_seconds: 2.0
+  directories:
+    raw: "/user/urban_heat_intelligence/raw"
+    staging: "/user/urban_heat_intelligence/staging"
+    cleaned: "/user/urban_heat_intelligence/cleaned"
+    processed: "/user/urban_heat_intelligence/processed"
+    metadata: "/user/urban_heat_intelligence/metadata"
+    logs: "/user/urban_heat_intelligence/logs"
 
 spark:
   app_name: "UrbanHeatIntelligence"
   master: "local[*]"
   timezone: "UTC"
+  driver_memory: "2g"
+  executor_memory: "2g"
+  shuffle_partitions: 8
+  log_level: "WARN"
+  local_dir: "data/processed/spark_tmp"
+  parquet_compression: "snappy"
+  wsl_venv_python: "/home/mahi/.venvs/spark-py312/bin/python"
+
+processing:
+  working_dir: "data/processed"
+  quality_reports_dir: "logs/quality"
+  benchmark_reports_dir: "logs/benchmarks"
+
+geospatial:
+  storage_crs: "EPSG:4326"
+  default_utm_crs: null
+  landsat_lst:
+    sensor_family: "landsat_c2l2"
+    scale_factor: 0.00341802
+    offset_kelvin: 149.0
+    output_unit: "celsius"
+    valid_dn_min: 1
+    valid_dn_max: 65535
+    native_resolution_m: 30
+  modis_lst:
+    sensor_family: "modis_mod11a2"
+    scale_factor: 0.02
+    output_unit: "celsius"
+    valid_dn_min: 7500
+    valid_dn_max: 65535
+    native_resolution_m: 1000
+  ndvi:
+    require_surface_reflectance: true
+    reflectance_scale: 0.0000275
+    reflectance_offset: -0.2
+    valid_min: -1.0
+    valid_max: 1.0
+  grid:
+    cell_size_meters: 500
+    min_valid_pixel_fraction: 0.1
+  hdfs_zones:
+    geospatial_processed: "/user/urban_heat_intelligence/processed/geospatial"
+    temporal_processed: "/user/urban_heat_intelligence/processed/temporal"
+    hotspots_processed: "/user/urban_heat_intelligence/processed/hotspots"
+    inequality_processed: "/user/urban_heat_intelligence/processed/inequality"
+    cooling_priority_processed: "/user/urban_heat_intelligence/processed/cooling_priority"
+
+analytics:
+  require_verified_city_boundary: true
+  require_validated_metadata: true
+  keep_era5_separate_from_lst: true
+  hotspot:
+    alpha: 0.05
+    min_neighbors: 3
+    distance_band_meters: 1500.0
+  exposure:
+    require_worldpop: true
+    min_completeness_ratio: 0.5
+    temperature_band_edges_c:
+      - 25.0
+      - 30.0
+      - 35.0
+      - 40.0
+  heat_inequality_index:
+    methodology_name: "Composite Heat Inequality Index (HII v1.0)"
+    normalization: "min_max"
+    min_valid_zones: 2
+    weights:
+      heat_hazard_lst: 0.45
+      population_exposure: 0.30
+      vegetation_deficit: 0.15
+      built_up_burden: 0.10
+  cooling_priority:
+    methodology_name: "Project-Defined Cooling Priority Score (CPS v1.0)"
+    methodology_version: "1.0"
+    scale_max: 100.0
+    normalization: "min_max"
+    min_valid_zones: 2
+    min_completeness_ratio: 0.5
+    weights:
+      heat_hazard: 0.30
+      population_exposure: 0.25
+      vegetation_deficit: 0.20
+      built_up_burden: 0.10
+      heat_inequality: 0.15
+    thresholds:
+      very_high: 80.0
+      high: 60.0
+      medium: 40.0
+    recommendation_thresholds:
+      high_component_norm: 0.60
+      critical_component_norm: 0.75
+  deferred_phases:
+    - "interactive_frontend_dashboard"
 
 logging:
   level: "INFO"

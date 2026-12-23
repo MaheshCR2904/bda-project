@@ -18,45 +18,63 @@
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| 2. DATA INGESTION (ingestion/)                                          |
-|  - API/batch downloaders with credential-safe .env config               |
-|  - Checksum & metadata validation                                       |
-|  - Local staging in data/raw/ & upload to HDFS raw zone                 |
+| 2. DATA INGESTION (ingestion/ - Phase 2 Implemented)                    |
+|  - Config-driven adapters: Landsat, MODIS, ERA5, WorldPop, OpenStreetMap|
+|  - Prerequisite checks (verified bbox + .env credentials)               |
+|  - Streaming HTTP downloader with retry/backoff, HTML-rejection,        |
+|    SHA-256 checksums, format validation, and duplicate prevention       |
+|  - Local raw staging in data/raw/<source>/ & JSON metadata inventory    |
+|    in data/raw/metadata/ (HDFS upload ready once HDFS service starts)   |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| 3. DISTRIBUTED STORAGE: HADOOP HDFS                                     |
-|  - Base path: /user/urban_heat_intelligence/<city_id>/                  |
-|  - Zones: raw/ -> cleaned/ -> processed/                                |
-|  - Configured on Ubuntu WSL2 (Hadoop 3.3.6, hdfs://localhost:9000)      |
+| 3. DISTRIBUTED STORAGE: HADOOP HDFS (Phase 3 Implemented)               |
+|  - Base path: /user/urban_heat_intelligence/                            |
+|  - Zones: raw/ | staging/ | cleaned/ | processed/ | metadata/ | logs/   |
+|  - Hosted in Ubuntu WSL2 (Hadoop 3.3.6, hdfs://localhost:9000, Java 8)  |
+|  - Managed via processing/hdfs_client.py (non-destructive, dupe-safe)   |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| 4. BIG DATA PROCESSING: APACHE SPARK / PYSPARK (processing/)            |
-|  - Distributed ETL, cloud/quality filtering, unit normalization         |
-|  - Spark SQL aggregations & Parquet partitioning                        |
+| 4. BIG DATA PROCESSING: APACHE SPARK / PYSPARK (processing/ - Phase 3)  |
+|  - Standalone Spark 3.5.10 + isolated Python 3.12 / PySpark 3.5.10 venv |
+|  - Local execution mode (local[*]) on single-machine WSL2 environment   |
+|  - Spark readers/writers (CSV, JSON, Parquet), technical data-quality   |
+|    validation, lineage tagging, and pandas vs. PySpark benchmarking     |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| 5. GEOSPATIAL & INEQUALITY ANALYTICS (geospatial/ & analytics/)         |
-|  - Apache Sedona, GeoPandas, Rasterio, Shapely                          |
-|  - Ward/grid zonal statistics, UHI anomalies, exposure & equity metrics |
+| 5. GEOSPATIAL & SPATIAL ANALYTICS (geospatial/ & analytics/ - Phase 4)  |
+|  - Real-data activation gate (verified city boundary + validated inputs)|
+|  - Separate Landsat (30m) & MODIS (1000m) LST, SR-only NDVI, OSM        |
+|    land-use metrics, temporal comparisons, and Getis-Ord Gi* hotspots   |
+|  - Strictly separates ERA5 2m air temp from satellite LST               |
+|  - Deferred to later phases: Heat Inequality Index & Cooling Priority   |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| 6. API SERVING: FASTAPI (backend/app/)                                  |
-|  - Config-driven REST endpoints with restricted CORS                    |
-|  - Health checks, city registry, spatial & inequality JSON/GeoJSON APIs |
+| 6. INEQUALITY, COOLING PRIORITY & FASTAPI SERVING (Phases 5 & 6)        |
+|  - WorldPop population extraction (geospatial/population.py)            |
+|  - Population-weighted LST exposure & HII v1.0 (analytics/exposure.py,  |
+|    analytics/inequality.py) with strict incomplete-zone exclusion       |
+|  - Cooling Priority Score (CPS v1.0) & preliminary intervention         |
+|    planning (analytics/cooling_priority.py, cooling_recommendations.py) |
+|  - Read-only /api/analytics/* and /api/cooling/* returning explicit     |
+|    blocked/unavailable payloads until real datasets are processed       |
 +------------------------------------+------------------------------------+
                                      |
                                      v
 +-------------------------------------------------------------------------+
-| 7. INTERACTIVE DASHBOARD: REACT + VITE + LEAFLET + PLOTLY (frontend/)   |
-|  - City selector, heat island maps, ward inequality charts              |
+| 7. INTERACTIVE DASHBOARD: REACT + VITE + LEAFLET + PLOTLY (Phase 7)     |
+|  - Dark GIS shell (frontend/src/) consuming 13 FastAPI endpoints        |
+|  - Overview, Heat Map (Leaflet), Vegetation, Population Exposure, HII,  |
+|    Cooling Priority (filters/pagination), Temporal, Data Sources,       |
+|    System Status, and Settings                                          |
+|  - Honest empty/blocked states when verified real datasets are absent   |
 +-------------------------------------------------------------------------+
 ```
 

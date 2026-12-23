@@ -29,6 +29,8 @@ htmlcov/
 # Logs (preserve directory structure)
 logs/*
 !logs/.gitkeep
+logs/quality/
+logs/benchmarks/
 
 # Temporary and editor files
 *.tmp

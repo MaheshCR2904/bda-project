@@ -7,9 +7,11 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import math
 import re
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +103,366 @@ def validate_json_file(file_path: Path) -> ValidationResult:
     if not isinstance(parsed, (dict, list)):
         return ValidationResult(False, "failed", "JSON root must be an object or array.")
     return ValidationResult(True, "validated", "Valid JSON payload.")
+
+
+def classify_osm_tags(tags: Any) -> str:
+    """Classify an OSM tag mapping into canonical urban land-cover categories."""
+    if not isinstance(tags, dict):
+        return "other"
+    building = str(tags.get("building", "")).strip().lower()
+    if building and building != "no":
+        return "building"
+    if str(tags.get("natural", "")).strip().lower() == "water" or tags.get("waterway"):
+        return "water"
+    if (
+        str(tags.get("leisure", "")).strip().lower()
+        in {"park", "garden", "recreation_ground"}
+        or str(tags.get("natural", "")).strip().lower() == "wood"
+    ):
+        return "green_space"
+    landuse = str(tags.get("landuse", "")).strip().lower()
+    if landuse in {"forest", "grass", "meadow", "orchard"}:
+        return "green_space"
+    if landuse in {"residential", "commercial", "industrial", "retail"}:
+        return f"landuse_{landuse}"
+    if tags.get("highway"):
+        return "road"
+    return "other"
+
+
+def _is_valid_lon_lat(lon: Any, lat: Any) -> bool:
+    if isinstance(lon, bool) or isinstance(lat, bool):
+        return False
+    try:
+        lon_f = float(lon)
+        lat_f = float(lat)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(lon_f) and math.isfinite(lat_f)):
+        return False
+    return -180.0 <= lon_f <= 180.0 and -90.0 <= lat_f <= 90.0
+
+
+def _extract_coord_sequence(raw_geom: Any) -> tuple[list[tuple[float, float]] | None, str | None]:
+    """Validate and extract an Overpass `geometry` coordinate sequence."""
+    if not isinstance(raw_geom, list) or len(raw_geom) < 2:
+        return None, "missing_or_short_geometry"
+    coords: list[tuple[float, float]] = []
+    for pt in raw_geom:
+        if not isinstance(pt, dict) or "lon" not in pt or "lat" not in pt:
+            return None, "malformed_coordinate_entry"
+        if not _is_valid_lon_lat(pt["lon"], pt["lat"]):
+            return None, "non_finite_or_out_of_range_coordinates"
+        coords.append((float(pt["lon"]), float(pt["lat"])))
+    return coords, None
+
+
+def _is_closed_ring_valid(coords: list[tuple[float, float]]) -> bool:
+    """Check whether coordinates form a closed ring with >=3 distinct vertices."""
+    if len(coords) < 4 or coords[0] != coords[-1]:
+        return False
+    distinct = set(coords[:-1])
+    if len(distinct) < 3:
+        return False
+    if importlib.util.find_spec("shapely.geometry") is not None:
+        polygon_cls = importlib.import_module("shapely.geometry").Polygon
+        poly = polygon_cls(coords)
+        return bool(not poly.is_empty and poly.is_valid and poly.area > 0.0)
+    return True
+
+
+def _are_segments_stitchable_to_ring(segments: list[list[tuple[float, float]]]) -> bool:
+    """Verify whether open way segments can connect end-to-end into closed ring(s)."""
+    if not segments:
+        return False
+    if importlib.util.find_spec("shapely.ops") is not None:
+        linestring_cls = importlib.import_module("shapely.geometry").LineString
+        ops = importlib.import_module("shapely.ops")
+        lines = [linestring_cls(seg) for seg in segments if len(seg) >= 2]
+        if not lines:
+            return False
+        polys = list(ops.polygonize(ops.unary_union(lines)))
+        return any((not p.is_empty and p.is_valid and p.area > 0.0) for p in polys)
+
+    endpoint_degree: dict[tuple[float, float], int] = {}
+    for seg in segments:
+        if len(seg) < 2:
+            return False
+        endpoint_degree[seg[0]] = endpoint_degree.get(seg[0], 0) + 1
+        endpoint_degree[seg[-1]] = endpoint_degree.get(seg[-1], 0) + 1
+    return bool(endpoint_degree) and all(deg >= 2 and deg % 2 == 0 for deg in endpoint_degree.values())
+
+
+def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
+    """Run OSM-domain integrity, geometry, duplicate, and timestamp validation."""
+    if not isinstance(payload, dict):
+        return ValidationResult(False, "failed", "OSM Overpass payload must be a JSON object.")
+
+    if "elements" not in payload or not isinstance(payload["elements"], list):
+        return ValidationResult(
+            False, "failed", "OSM Overpass payload must contain an 'elements' array."
+        )
+
+    elements: list[Any] = payload["elements"]
+    if len(elements) == 0:
+        return ValidationResult(
+            False, "failed", "OSM Overpass response contains an empty 'elements' array."
+        )
+
+    # Extract and validate snapshot timestamp from osm3s.timestamp_osm_base when supplied.
+    snapshot_timestamp: str | None = None
+    osm3s = payload.get("osm3s")
+    if osm3s is not None:
+        if not isinstance(osm3s, dict):
+            return ValidationResult(False, "failed", "OSM 'osm3s' header must be an object.")
+        raw_ts = osm3s.get("timestamp_osm_base")
+        if raw_ts is not None:
+            if not isinstance(raw_ts, str) or not raw_ts.strip():
+                return ValidationResult(
+                    False, "failed", "OSM 'osm3s.timestamp_osm_base' must be a non-empty string."
+                )
+            ts_str = raw_ts.strip()
+            try:
+                datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except ValueError as exc:
+                return ValidationResult(
+                    False,
+                    "failed",
+                    f"Invalid ISO-8601 osm3s.timestamp_osm_base '{ts_str}': {exc}",
+                )
+            snapshot_timestamp = ts_str
+
+    element_counts = {"total": len(elements), "node": 0, "way": 0, "relation": 0}
+    geometry_counts = {
+        "building_polygons": 0,
+        "green_space_polygons": 0,
+        "water_polygons": 0,
+        "landuse_polygons": 0,
+        "complete_polygons": 0,
+        "road_lines": 0,
+        "waterway_lines": 0,
+        "point_nodes": 0,
+        "center_only_elements": 0,
+    }
+    skipped_reasons: dict[str, int] = {}
+    seen_ids: set[tuple[str, int]] = set()
+    duplicate_ids: list[str] = []
+
+    def _record_skip(reason: str) -> None:
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    for idx, elem in enumerate(elements):
+        if not isinstance(elem, dict):
+            return ValidationResult(
+                False, "failed", f"Malformed OSM element at index {idx}: expected object."
+            )
+        elem_type = elem.get("type")
+        elem_id = elem.get("id")
+        if elem_type not in {"node", "way", "relation"}:
+            return ValidationResult(
+                False,
+                "failed",
+                f"Malformed OSM element at index {idx}: invalid type {elem_type!r}.",
+            )
+        if isinstance(elem_id, bool) or not isinstance(elem_id, int) or elem_id <= 0:
+            return ValidationResult(
+                False,
+                "failed",
+                f"Malformed OSM element at index {idx}: invalid integer id {elem_id!r}.",
+            )
+        tags = elem.get("tags", {})
+        if tags is None:
+            tags = {}
+        if not isinstance(tags, dict):
+            return ValidationResult(
+                False,
+                "failed",
+                f"Malformed OSM element ({elem_type}/{elem_id}): 'tags' must be an object.",
+            )
+
+        key = (elem_type, elem_id)
+        if key in seen_ids:
+            duplicate_ids.append(f"{elem_type}:{elem_id}")
+        else:
+            seen_ids.add(key)
+
+        element_counts[elem_type] += 1
+        category = classify_osm_tags(tags)
+
+        if elem_type == "node":
+            if "lon" in elem and "lat" in elem and _is_valid_lon_lat(elem["lon"], elem["lat"]):
+                geometry_counts["point_nodes"] += 1
+            else:
+                _record_skip("invalid_or_missing_node_coordinates")
+            continue
+
+        if elem_type == "way":
+            raw_geom = elem.get("geometry")
+            if raw_geom is None and isinstance(elem.get("center"), dict):
+                geometry_counts["center_only_elements"] += 1
+                _record_skip("center_only_way_without_geometry")
+                continue
+            coords, err = _extract_coord_sequence(raw_geom)
+            if err or coords is None:
+                _record_skip(err or "invalid_way_geometry")
+                continue
+
+            is_closed = len(coords) >= 4 and coords[0] == coords[-1]
+            if category in {"building", "green_space"} or category.startswith("landuse_"):
+                if not is_closed:
+                    _record_skip("unclosed_polygon_way")
+                    continue
+                if not _is_closed_ring_valid(coords):
+                    _record_skip("invalid_polygon_ring")
+                    continue
+                geometry_counts["complete_polygons"] += 1
+                if category == "building":
+                    geometry_counts["building_polygons"] += 1
+                elif category == "green_space":
+                    geometry_counts["green_space_polygons"] += 1
+                else:
+                    geometry_counts["landuse_polygons"] += 1
+            elif category == "water":
+                if is_closed and str(tags.get("natural", "")).lower() == "water":
+                    if _is_closed_ring_valid(coords):
+                        geometry_counts["complete_polygons"] += 1
+                        geometry_counts["water_polygons"] += 1
+                    else:
+                        _record_skip("invalid_water_polygon_ring")
+                elif is_closed and _is_closed_ring_valid(coords):
+                    geometry_counts["complete_polygons"] += 1
+                    geometry_counts["water_polygons"] += 1
+                elif tags.get("waterway"):
+                    if len(set(coords)) >= 2:
+                        geometry_counts["waterway_lines"] += 1
+                    else:
+                        _record_skip("degenerate_waterway_line")
+                else:
+                    _record_skip("unclosed_water_polygon_way")
+            elif category == "road":
+                if len(set(coords)) >= 2:
+                    geometry_counts["road_lines"] += 1
+                else:
+                    _record_skip("degenerate_road_line")
+            else:
+                if is_closed and _is_closed_ring_valid(coords):
+                    geometry_counts["complete_polygons"] += 1
+            continue
+
+        # relation
+        members = elem.get("members")
+        if not isinstance(members, list) or len(members) == 0:
+            if isinstance(elem.get("center"), dict):
+                geometry_counts["center_only_elements"] += 1
+                _record_skip("center_only_relation_without_members")
+            else:
+                _record_skip("relation_missing_members")
+            continue
+
+        closed_outer = 0
+        open_outer_segs: list[list[tuple[float, float]]] = []
+        outer_missing_geom = 0
+        for member in members:
+            if not isinstance(member, dict):
+                continue
+            role = str(member.get("role", "")).strip().lower()
+            if role != "outer":
+                continue
+            m_coords, m_err = _extract_coord_sequence(member.get("geometry"))
+            if m_err or m_coords is None:
+                outer_missing_geom += 1
+                continue
+            if len(m_coords) >= 4 and m_coords[0] == m_coords[-1]:
+                if _is_closed_ring_valid(m_coords):
+                    closed_outer += 1
+                else:
+                    _record_skip("invalid_relation_outer_ring")
+            else:
+                open_outer_segs.append(m_coords)
+
+        stitched_outer = _are_segments_stitchable_to_ring(open_outer_segs)
+        if outer_missing_geom > 0 and closed_outer == 0 and not stitched_outer:
+            _record_skip("relation_outer_member_missing_geometry")
+            continue
+        if closed_outer == 0 and not stitched_outer:
+            _record_skip("relation_unreconstructable_multipolygon")
+            continue
+
+        geometry_counts["complete_polygons"] += 1
+        if category == "building":
+            geometry_counts["building_polygons"] += 1
+        elif category == "green_space":
+            geometry_counts["green_space_polygons"] += 1
+        elif category == "water":
+            geometry_counts["water_polygons"] += 1
+        elif category.startswith("landuse_"):
+            geometry_counts["landuse_polygons"] += 1
+
+    limitations: list[str] = []
+    if snapshot_timestamp is None:
+        limitations.append("osm3s.timestamp_osm_base not supplied; exact snapshot time unknown.")
+    if geometry_counts["road_lines"] == 0:
+        limitations.append("No valid road LineString geometries present; road length metrics unavailable.")
+    if geometry_counts["green_space_polygons"] == 0:
+        limitations.append("No valid green-space polygon geometries present; green-space coverage unavailable.")
+    if geometry_counts["water_polygons"] == 0:
+        limitations.append("No valid water polygon geometries present; water coverage unavailable.")
+
+    details: dict[str, Any] = {
+        "snapshot_timestamp": snapshot_timestamp,
+        "element_counts": element_counts,
+        "geometry_counts": geometry_counts,
+        "skipped_elements": {
+            "total": sum(skipped_reasons.values()),
+            "reasons": skipped_reasons,
+        },
+        "duplicate_element_ids": duplicate_ids,
+        "validation_limitations": limitations,
+    }
+
+    if duplicate_ids:
+        return ValidationResult(
+            False,
+            "failed",
+            f"Duplicate OSM element IDs detected ({len(duplicate_ids)}): {', '.join(duplicate_ids[:5])}.",
+            details,
+        )
+
+    if geometry_counts["complete_polygons"] == 0:
+        if geometry_counts["center_only_elements"] > 0:
+            reason = (
+                "OSM Overpass response contains only center points without full polygon "
+                "geometries; re-query using 'out geom;'."
+            )
+        elif element_counts["node"] > 0 and element_counts["way"] == 0 and element_counts["relation"] == 0:
+            reason = (
+                "OSM Overpass response contains only node/point elements and no polygon "
+                "geometries for urban land-use analysis."
+            )
+        else:
+            reason = (
+                "OSM Overpass response contains no valid complete polygon geometries for "
+                "analytical land-use features."
+            )
+        return ValidationResult(False, "failed", reason, details)
+
+    return ValidationResult(
+        True,
+        "validated",
+        "OSM Overpass payload passed domain geometry and integrity validation.",
+        details,
+    )
+
+
+def validate_osm_overpass_file(file_path: Path) -> ValidationResult:
+    """Validate an Overpass JSON file against OSM domain integrity and geometry rules."""
+    if is_html_error_payload(file_path):
+        return ValidationResult(False, "failed", "Received HTML payload instead of OSM JSON.")
+    try:
+        parsed = json.loads(Path(file_path).read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return ValidationResult(False, "failed", f"Invalid JSON content: {exc}")
+    return validate_osm_overpass_payload(parsed)
 
 
 def validate_csv_file(file_path: Path) -> ValidationResult:
@@ -219,7 +581,9 @@ def validate_downloaded_file(
         return size_check
 
     fmt = expected_format.strip().lower()
-    if fmt in {"json", "geojson"}:
+    if fmt in {"osm_json", "overpass_json"}:
+        fmt_check = validate_osm_overpass_file(file_path)
+    elif fmt in {"json", "geojson"}:
         fmt_check = validate_json_file(file_path)
     elif fmt == "csv":
         fmt_check = validate_csv_file(file_path)

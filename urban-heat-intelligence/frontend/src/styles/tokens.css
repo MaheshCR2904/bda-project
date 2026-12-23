@@ -1,0 +1,18 @@
+:root {
+  --gis-bg: #090d16;
+  --gis-surface: #0f1624;
+  --gis-panel: #141d2e;
+  --gis-elevated: #1a253b;
+  --gis-border: #24324d;
+  --gis-text: #e6edf7;
+  --gis-muted: #8ea0bf;
+  --gis-subtle: #5f7293;
+  --gis-accent: #38bdf8;
+  --gis-thermal: #f97316;
+  --gis-vegetation: #22c55e;
+  --gis-warning: #eab308;
+  --gis-danger: #ef4444;
+  --gis-radius-sm: 0.375rem;
+  --gis-radius-md: 0.625rem;
+  --gis-radius-lg: 0.875rem;
+}

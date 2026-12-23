@@ -79,7 +79,12 @@ def _apply_env_overrides(settings: dict[str, Any]) -> dict[str, Any]:
         ("HDFS_NAMENODE_HOST", ("hdfs", "namenode_host"), str),
         ("HDFS_NAMENODE_PORT", ("hdfs", "namenode_port"), int),
         ("HDFS_DEFAULT_FS", ("hdfs", "default_fs"), str),
+        ("HDFS_BASE_PATH", ("hdfs", "base_path"), str),
         ("SPARK_MASTER", ("spark", "master"), str),
+        ("SPARK_DRIVER_MEMORY", ("spark", "driver_memory"), str),
+        ("SPARK_EXECUTOR_MEMORY", ("spark", "executor_memory"), str),
+        ("SPARK_SHUFFLE_PARTITIONS", ("spark", "shuffle_partitions"), int),
+        ("SPARK_LOG_LEVEL", ("spark", "log_level"), lambda v: v.strip().upper()),
         ("INGESTION_START_DATE", ("ingestion", "date_range", "start_date"), str),
         ("INGESTION_END_DATE", ("ingestion", "date_range", "end_date"), str),
         ("INGESTION_TIMEOUT", ("ingestion", "http", "request_timeout_seconds"), int),
@@ -181,3 +186,66 @@ def get_ingestion_settings(
     if not isinstance(ingestion_cfg, dict):
         raise ConfigurationError("Missing 'ingestion' configuration section in settings.yaml.")
     return copy.deepcopy(ingestion_cfg)
+
+
+def get_hdfs_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the HDFS configuration section from settings."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings["hdfs"])
+
+
+def get_spark_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the Spark configuration section from settings."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings["spark"])
+
+
+def get_processing_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the processing configuration section from settings."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings.get("processing", {}))
+
+
+def get_geospatial_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the geospatial configuration section from settings."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings.get("geospatial", {}))
+
+
+def get_analytics_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the analytics configuration section from settings."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings.get("analytics", {}))
+
+
+def get_inequality_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the Heat Inequality Index configuration subsection."""
+    analytics_cfg = get_analytics_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(analytics_cfg.get("heat_inequality_index", {}))
+
+
+def get_cooling_priority_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return the Cooling Priority Score configuration subsection."""
+    analytics_cfg = get_analytics_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(analytics_cfg.get("cooling_priority", {}))

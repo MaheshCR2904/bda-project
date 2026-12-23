@@ -1,0 +1,37 @@
+@import "leaflet/dist/leaflet.css";
+@import "./tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--gis-bg);
+    color: var(--gis-text);
+  }
+}
+
+.gis-glass {
+  background: rgba(20, 29, 46, 0.78);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--gis-border);
+}
+
+.leaflet-container {
+  background: #0b111e;
+  font-family: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

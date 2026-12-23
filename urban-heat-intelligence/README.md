@@ -2,7 +2,7 @@
 
 A modular Big Data and geospatial analytics platform for studying urban heat island (UHI) patterns and environmental inequality, built for **Bengaluru, Karnataka, India** and architected to support additional Indian cities through configuration.
 
-> **Current Stage:** Phase 1 — Project Foundation & Development Environment Setup.
+> **Current Stage:** Phase 7 — Interactive Frontend Dashboard (React + Vite + Leaflet + Plotly, real-data gated; multi-city onboarding & final evaluation remain in Phase 8).
 
 ---
 
@@ -32,7 +32,7 @@ Rapid urbanization alters land surface characteristics, reduces urban vegetation
 | **Big Data Processing** | Apache Spark, PySpark, Spark SQL |
 | **Geospatial Analytics** | Apache Sedona, GeoPandas, Rasterio, Shapely |
 | **Backend API** | FastAPI, Uvicorn, Pydantic, PyYAML, python-dotenv |
-| **Frontend Dashboard** | React, Vite, Leaflet, Plotly *(Phase 6)* |
+| **Frontend Dashboard** | React 18, Vite 6, TypeScript, Tailwind CSS, Leaflet, Plotly.js, Axios *(Phase 7)* |
 | **Testing & Quality** | pytest, httpx (`TestClient`) |
 
 ## 4. System Architecture Overview
@@ -50,20 +50,26 @@ See [docs/architecture.md](docs/architecture.md) for detailed component responsi
 ```text
 urban-heat-intelligence/
 ├── data/
-│   ├── raw/                  # Staged raw downloads (excluded from Git)
+│   ├── raw/                  # Staged raw downloads per source (excluded from Git)
+│   │   ├── landsat/
+│   │   ├── modis/
+│   │   ├── era5/
+│   │   ├── worldpop/
+│   │   ├── openstreetmap/
+│   │   └── metadata/         # Reproducible JSON metadata & ingestion_report.json
 │   ├── cleaned/              # Standardized intermediate data
 │   ├── processed/            # Curated analytical outputs
 │   └── external/             # Reference boundaries and external lookups
-├── ingestion/                # Phase 2 data acquisition connectors
-├── processing/               # Phase 3 Spark / PySpark ETL jobs
-├── geospatial/               # Phase 4 Sedona, GeoPandas, Rasterio logic
-├── analytics/                # Phase 4 UHI and inequality metrics
+├── ingestion/                # Phase 2 multi-source ingestion CLI & adapters
+├── processing/               # Phase 3 HDFS client, Spark I/O, quality, pipeline, benchmark
+├── geospatial/               # Phase 4 CRS, LST, NDVI, land-use, spatial integration, HDFS sync
+├── analytics/                # Phase 4 temporal comparisons, Gi* hotspots, gated orchestrator
 ├── backend/
 │   ├── app/
 │   │   ├── __init__.py
 │   │   └── main.py           # FastAPI application (Phase 1 foundation)
 │   └── README.md
-├── frontend/                 # Phase 6 React + Vite + Leaflet + Plotly UI
+├── frontend/                 # Phase 7 React + Vite + Leaflet + Plotly dashboard
 ├── notebooks/                # Exploratory analysis notebooks
 ├── config/
 │   ├── __init__.py
@@ -168,21 +174,109 @@ uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 
 Interactive OpenAPI documentation is available at `http://127.0.0.1:8000/docs`.
 
-## 11. API Endpoint Documentation (Phase 1)
+## 11. API Endpoint Documentation
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | Returns project name, version, phase, default city, and welcome message. |
 | `GET` | `/api/health` | Returns service status, Python version, configuration status, active environment, and UTC timestamp. |
+| `GET` | `/api/ingestion/sources` | Read-only list of configured ingestion sources, product info, and readiness/blockers (no secrets exposed). |
+| `GET` | `/api/ingestion/datasets` | Read-only list of recorded dataset metadata entries (supports `?source=` and `?city=` filters). |
+| `GET` | `/api/ingestion/report` | Read-only aggregated ingestion status summary (`downloaded`, `validated`, `failed`, `skipped`, `unavailable`). |
+| `GET` | `/api/analytics/status` | Real-data activation gate status, blockers, and Phase 5 output availability. |
+| `GET` | `/api/analytics/exposure` | Persisted real population heat exposure report, or explicit `blocked`/`unavailable` payload without fabricated values. |
+| `GET` | `/api/analytics/inequality` | Persisted real Heat Inequality Index (HII v1.0) report, methodology, and exclusions, or explicit `blocked`/`unavailable` payload. |
+| `GET` | `/api/cooling/status` | Phase 6 real-data activation gate status and persisted output availability. |
+| `GET` | `/api/cooling/priority` | Paginated ranked Cooling Priority zones (`CPS v1.0`), or explicit `blocked`/`unavailable` payload. |
+| `GET` | `/api/cooling/priority/summary` | CPS summary, completeness, sensitivity analysis, and provenance metadata. |
+| `GET` | `/api/cooling/recommendations` | Preliminary cooling intervention suggestions (requires local feasibility verification). |
+| `GET` | `/api/cooling/zones/{zone_id}` | Zone-level CPS score, rank, and preliminary recommendations (`404` for unknown zones when results exist). |
 
-## 12. Testing
+## 12. Multi-Source Data Ingestion CLI (Phase 2)
 
-Run the foundational test suite without requiring a running Hadoop cluster or external datasets:
+See [ingestion/README.md](ingestion/README.md) for full details on official products, credentials, spatial/temporal resolution differences (Landsat 30m vs. MODIS 1km), and the physical distinction between satellite Land Surface Temperature (LST) and ERA5 `2m_temperature` (air temperature).
+
+```powershell
+python -m ingestion --list-sources
+python -m ingestion --source openstreetmap --dry-run
+python -m ingestion --all --dry-run
+python -m ingestion --report
+```
+
+## 13. Distributed Storage & Spark Processing (Phase 3)
+
+See [processing/README.md](processing/README.md) for the Hadoop/Java/Spark/Python compatibility matrix, HDFS zone layout (`/user/urban_heat_intelligence/{raw,staging,cleaned,processed,metadata,logs}`), data-quality framework, and benchmark harness.
+
+```powershell
+# Windows host diagnostics (unit checks & config validation)
+python scripts/hdfs_check.py
+python scripts/spark_check.py
+python scripts/distributed_environment_check.py
+```
+
+```bash
+# Ubuntu WSL2 execution (Spark 3.5.10 + Python 3.12 venv + Hadoop 3.3.6)
+source ~/.bashrc
+source /home/mahi/.venvs/spark-py312/bin/activate
+cd "/mnt/d/SEM3/bda project/urban-heat-intelligence"
+start-dfs.sh
+hdfs dfsadmin -safemode wait
+python scripts/distributed_environment_check.py
+python -m pytest -v
+```
+
+## 14. Geospatial & Spatial Analytics Infrastructure (Phase 4)
+
+See [geospatial/README.md](geospatial/README.md) and [analytics/README.md](analytics/README.md) for the real-data activation gate, Landsat 30m vs. MODIS 1000m LST separation, SR-only NDVI rules, ERA5 2m air-temperature isolation, and Getis-Ord $G_i^*$ hotspot detection.
+
+```powershell
+# Windows host geospatial & gate diagnostics
+python scripts/geospatial_check.py
+```
+
+```bash
+# Ubuntu WSL2 geospatial & full Phase 1-4 verification
+source ~/.bashrc
+source /home/mahi/.venvs/spark-py312/bin/activate
+cd "/mnt/d/SEM3/bda project/urban-heat-intelligence"
+python scripts/geospatial_check.py
+python -m pytest -v
+```
+
+## 15. Environmental Exposure, Heat Inequality & Cooling Priority (Phases 5 & 6)
+
+See [analytics/README.md](analytics/README.md) for the HII v1.0 and CPS v1.0 formulas, normalization, weights, priority thresholds (`>=80` Very High, `60–79.99` High, `40–59.99` Medium, `<40` Low), missing-data exclusion rules, sensitivity analysis, preliminary intervention recommendation rules, and explicit non-official-standard disclaimers.
+
+## 16. Interactive Frontend Dashboard (Phase 7)
+
+See [frontend/README.md](frontend/README.md) for component architecture, Axios integration, Leaflet/Plotly rules, and honest empty/blocked-state behaviour.
+
+```powershell
+# Start FastAPI backend (Terminal 1)
+python run.py
+
+# Start React + Vite frontend (Terminal 2)
+cd frontend
+npm install
+npm run dev
+```
+
+Frontend unit tests and production build:
+
+```powershell
+cd frontend
+npm test
+npm run build
+```
+
+## 17. Testing
+
+Run the foundational backend test suite without requiring a running Hadoop cluster or external datasets:
 
 ```powershell
 pytest -v
 ```
 
-## 13. Development Roadmap
+## 18. Development Roadmap
 
 See [docs/development_roadmap.md](docs/development_roadmap.md) for the complete multi-phase implementation plan.
