@@ -362,12 +362,21 @@ def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
         closed_outer = 0
         open_outer_segs: list[list[tuple[float, float]]] = []
         outer_missing_geom = 0
+        outer_seen = 0
+        inner_invalid = 0
         for member in members:
             if not isinstance(member, dict):
+                inner_invalid += 1
                 continue
             role = str(member.get("role", "")).strip().lower()
+            if role == "inner":
+                m_coords, m_err = _extract_coord_sequence(member.get("geometry"))
+                if m_err or m_coords is None:
+                    inner_invalid += 1
+                continue
             if role != "outer":
                 continue
+            outer_seen += 1
             m_coords, m_err = _extract_coord_sequence(member.get("geometry"))
             if m_err or m_coords is None:
                 outer_missing_geom += 1
@@ -380,12 +389,22 @@ def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
             else:
                 open_outer_segs.append(m_coords)
 
+        if outer_seen == 0:
+            _record_skip("relation_missing_outer_members")
+            continue
+        if inner_invalid > 0:
+            _record_skip("relation_invalid_inner_member_geometry")
+            continue
+
         stitched_outer = _are_segments_stitchable_to_ring(open_outer_segs)
-        if outer_missing_geom > 0 and closed_outer == 0 and not stitched_outer:
+        if outer_missing_geom > 0:
             _record_skip("relation_outer_member_missing_geometry")
             continue
         if closed_outer == 0 and not stitched_outer:
             _record_skip("relation_unreconstructable_multipolygon")
+            continue
+        if open_outer_segs and not stitched_outer:
+            _record_skip("relation_unclosed_outer_segments")
             continue
 
         geometry_counts["complete_polygons"] += 1

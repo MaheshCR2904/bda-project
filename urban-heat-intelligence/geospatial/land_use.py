@@ -276,12 +276,13 @@ def convert_osm_overpass_with_report(
                 continue
 
             is_closed = len(coords) >= 4 and coords[0] == coords[-1]
+            is_road_loop = category == "road" and str(tags.get("area", "")).lower() != "yes"
             expects_polygon = (
                 category in _POLYGON_INTENDED_CLASSES
                 or (category == "water" and str(tags.get("natural", "")).lower() == "water")
             )
 
-            if is_closed:
+            if is_closed and not is_road_loop:
                 poly = shapely_geom.Polygon(coords)
                 if poly.is_empty or not poly.is_valid or poly.area <= 0.0:
                     _skip(elem, "invalid_or_degenerate_polygon")

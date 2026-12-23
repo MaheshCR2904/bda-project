@@ -6,6 +6,7 @@ import copy
 import importlib
 import importlib.util
 import json
+import logging
 import math
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -21,8 +22,10 @@ from geospatial.land_use import (
     convert_osm_overpass_with_report,
     osm_overpass_elements_to_geodataframe,
 )
+from ingestion.base import IngestionContext
 from ingestion.downloader import StreamDownloader
 from ingestion.metadata import MetadataStore
+from ingestion.schemas.dataset_metadata import DateRange
 from ingestion.sources.openstreetmap import OpenStreetMapSourceAdapter
 from ingestion.validators import validate_downloaded_file, validate_osm_overpass_payload
 
@@ -79,7 +82,7 @@ def test_overpass_query_uses_out_geom_and_all_feature_groups() -> None:
 
 
 def test_osm_validation_rejects_node_only_response() -> None:
-    """Test #7: Node-only Overpass response fails land-use domain validation."""
+    """Node-only Overpass response fails land-use domain validation."""
     payload = {
         "version": 0.6,
         "osm3s": {"timestamp_osm_base": "2026-04-01T10:15:30Z"},
@@ -96,7 +99,7 @@ def test_osm_validation_rejects_node_only_response() -> None:
 
 
 def test_osm_validation_rejects_centre_only_response() -> None:
-    """Test #8: Center-only Overpass response (`out center`) is rejected."""
+    """Center-only Overpass response (`out center`) is rejected."""
     payload = {
         "version": 0.6,
         "elements": [
@@ -110,11 +113,17 @@ def test_osm_validation_rejects_centre_only_response() -> None:
     assert res.details["geometry_counts"]["center_only_elements"] == 2
 
 
-def test_osm_validation_rejects_empty_and_malformed_responses() -> None:
-    """Tests #9 & #10: Empty `elements` and malformed structures fail validation."""
+def test_osm_validation_rejects_empty_and_malformed_responses(tmp_path: Path) -> None:
+    """Empty `elements`, malformed JSON syntax, and malformed Overpass structures fail."""
     empty_res = validate_osm_overpass_payload({"version": 0.6, "elements": []})
     assert empty_res.is_valid is False
     assert "empty" in empty_res.reason.lower()
+
+    malformed_json = tmp_path / "malformed_osm.json"
+    malformed_json.write_text("{not valid json", encoding="utf-8")
+    malformed_res = validate_downloaded_file(malformed_json, "osm_json")
+    assert malformed_res.is_valid is False
+    assert "Invalid JSON" in malformed_res.reason
 
     for bad_payload in (
         [],
@@ -132,7 +141,7 @@ def test_osm_validation_rejects_empty_and_malformed_responses() -> None:
 
 
 def test_osm_validation_rejects_duplicate_element_ids() -> None:
-    """Test #11: Duplicate `(type, id)` pairs are rejected cleanly."""
+    """Duplicate `(type, id)` pairs are rejected cleanly."""
     payload = {
         "version": 0.6,
         "osm3s": {"timestamp_osm_base": "2026-04-01T10:15:30Z"},
@@ -147,8 +156,8 @@ def test_osm_validation_rejects_duplicate_element_ids() -> None:
     assert "way:501" in res.details["duplicate_element_ids"]
 
 
-def test_osm_validation_rejects_missing_or_invalid_geometry_when_no_valid_polygons() -> None:
-    """Test #12: Missing, unclosed, or out-of-range coordinates fail validation."""
+def test_osm_validation_rejects_missing_or_invalid_geometry_and_bad_relations() -> None:
+    """Missing/unclosed geometries and incomplete/invalid relation members are skipped and fail."""
     payload = {
         "version": 0.6,
         "elements": [
@@ -165,17 +174,51 @@ def test_osm_validation_rejects_missing_or_invalid_geometry_when_no_valid_polygo
                 "geometry": [{"lon": 999.0, "lat": 12.9}, {"lon": 77.5, "lat": 12.9}],  # out-of-range
             },
             {"type": "way", "id": 603, "tags": {"building": "yes"}},  # missing geometry
+            {
+                "type": "relation",
+                "id": 604,
+                "tags": {"type": "multipolygon", "building": "yes"},
+                "members": [
+                    {"type": "way", "ref": 640, "role": "inner", "geometry": _rect_geom(77.51, 12.91, 77.52, 12.92)}
+                ],  # missing outer member
+            },
+            {
+                "type": "relation",
+                "id": 605,
+                "tags": {"type": "multipolygon", "building": "yes"},
+                "members": [
+                    {"type": "way", "ref": 650, "role": "outer", "geometry": _rect_geom(77.50, 12.90, 77.53, 12.93)},
+                    {"type": "way", "ref": 651, "role": "inner"},  # invalid/missing inner geometry
+                ],
+            },
         ],
     }
     res = validate_osm_overpass_payload(payload)
     assert res.is_valid is False
-    assert res.details["skipped_elements"]["total"] == 3
+    assert res.details["skipped_elements"]["total"] == 5
+    reasons = res.details["skipped_elements"]["reasons"]
+    assert reasons["relation_missing_outer_members"] == 1
+    assert reasons["relation_invalid_inner_member_geometry"] == 1
+
+
+def test_osm_validation_records_missing_snapshot_timestamp_limitation() -> None:
+    """Missing `osm3s.timestamp_osm_base` sets snapshot_timestamp=None and records limitation."""
+    payload = {
+        "version": 0.6,
+        "elements": [
+            {"type": "way", "id": 650, "tags": {"building": "yes"}, "geometry": _rect_geom(77.50, 12.90, 77.51, 12.91)},
+        ],
+    }
+    res = validate_osm_overpass_payload(payload)
+    assert res.is_valid is True
+    assert res.details["snapshot_timestamp"] is None
+    assert any("timestamp_osm_base" in note for note in res.details["validation_limitations"])
 
 
 def test_osm_temporal_metadata_uses_snapshot_timestamp_not_historical_request(
     tmp_path: Path,
 ) -> None:
-    """Test #15: `observation_date` uses `osm3s.timestamp_osm_base`, never 2020 requested range."""
+    """`observation_date` uses `osm3s.timestamp_osm_base` (and None when missing), never 2020 requested range."""
     settings = copy.deepcopy(get_settings())
     settings["ingestion"]["download_dir"] = str(tmp_path / "raw")
     settings["ingestion"]["metadata_dir"] = str(tmp_path / "meta")
@@ -214,9 +257,7 @@ def test_osm_temporal_metadata_uses_snapshot_timestamp_not_historical_request(
         return_value=_mock_http_response(json.dumps(payload).encode("utf-8"))
     )
 
-    from ingestion.base import IngestionContext
-    from ingestion.schemas.dataset_metadata import DateRange
-
+    test_logger = logging.getLogger("test_osm_pipeline_phase8")
     ctx = IngestionContext(
         settings=settings,
         ingestion_config=settings["ingestion"],
@@ -224,6 +265,7 @@ def test_osm_temporal_metadata_uses_snapshot_timestamp_not_historical_request(
         date_range=DateRange(start_date="2020-03-01", end_date="2020-03-31"),
         downloader=downloader,
         metadata_store=MetadataStore(tmp_path / "meta"),
+        logger=test_logger,
     )
     records = adapter.ingest(ctx)
     assert len(records) == 1
@@ -233,11 +275,35 @@ def test_osm_temporal_metadata_uses_snapshot_timestamp_not_historical_request(
     assert rec.observation_date == "2026-08-19T14:22:05Z"
     assert rec.observation_date != "2020-03-31"
     assert rec.requested_date_range.start_date == "2020-03-01"
+    assert rec.download_timestamp is not None
     assert rec.extra["snapshot_timestamp"] == "2026-08-19T14:22:05Z"
     assert rec.extra["query_parameters"]["output_mode"] == "out geom"
     assert "live snapshot" in rec.extra["temporal_context"].lower()
 
-    # Validate file API directly rejects malformed JSON when expected_format="osm_json".
+    # Without osm3s.timestamp_osm_base, observation_date must be None rather than 2020-03-31.
+    settings_no_ts = copy.deepcopy(settings)
+    settings_no_ts["ingestion"]["download_dir"] = str(tmp_path / "raw_no_ts")
+    settings_no_ts["ingestion"]["metadata_dir"] = str(tmp_path / "meta_no_ts")
+    payload_no_ts = copy.deepcopy(payload)
+    del payload_no_ts["osm3s"]
+    dl2 = StreamDownloader(retry_count=0)
+    dl2.session.request = MagicMock(
+        return_value=_mock_http_response(json.dumps(payload_no_ts).encode("utf-8"))
+    )
+    ctx_no_ts = IngestionContext(
+        settings=settings_no_ts,
+        ingestion_config=settings_no_ts["ingestion"],
+        city_config=city_cfg,
+        date_range=DateRange(start_date="2020-03-01", end_date="2020-03-31"),
+        downloader=dl2,
+        metadata_store=MetadataStore(tmp_path / "meta_no_ts"),
+        logger=test_logger,
+    )
+    rec_no_ts = adapter.ingest(ctx_no_ts)[0]
+    assert rec_no_ts.validation_status == "validated"
+    assert rec_no_ts.observation_date is None
+
+    # Validate file API directly rejects empty elements when expected_format="osm_json".
     bad_file = tmp_path / "raw" / "openstreetmap" / "bad.json"
     bad_file.write_text('{"elements": []}', encoding="utf-8")
     assert validate_downloaded_file(bad_file, "osm_json").is_valid is False
@@ -250,7 +316,7 @@ def test_osm_temporal_metadata_uses_snapshot_timestamp_not_historical_request(
 
 @requires_geospatial
 def test_osm_geometry_reconstruction_ways_and_multipolygons() -> None:
-    """Tests #1-#6 & #12: Building, road, green space, water, inner ring, multi-outer, skips."""
+    """Tests #1-#6 & #12: Building, road (incl. loop), green space, water, holes, multi-outer, skips."""
     payload = {
         "version": 0.6,
         "osm3s": {"timestamp_osm_base": "2026-08-19T14:22:05Z"},
@@ -259,6 +325,8 @@ def test_osm_geometry_reconstruction_ways_and_multipolygons() -> None:
             {"type": "way", "id": 1, "tags": {"building": "yes"}, "geometry": _rect_geom(77.500, 12.900, 77.501, 12.901)},
             # 2. Open road way line
             {"type": "way", "id": 2, "tags": {"highway": "residential"}, "geometry": [{"lon": 77.500, "lat": 12.902}, {"lon": 77.505, "lat": 12.902}]},
+            # 2b. Closed road roundabout loop stays a LineString (unless area=yes)
+            {"type": "way", "id": 22, "tags": {"highway": "residential"}, "geometry": _rect_geom(77.506, 12.902, 77.507, 12.903)},
             # 3. Green-space polygon
             {"type": "way", "id": 3, "tags": {"leisure": "park"}, "geometry": _rect_geom(77.502, 12.900, 77.503, 12.901)},
             # 4. Water polygon
@@ -273,7 +341,7 @@ def test_osm_geometry_reconstruction_ways_and_multipolygons() -> None:
                     {"type": "way", "ref": 52, "role": "inner", "geometry": _rect_geom(77.511, 12.901, 77.513, 12.903)},
                 ],
             },
-            # 6. Multipolygon relation with multiple outer components (green park parcels stitched & closed)
+            # 6. Multipolygon relation with multiple outer components
             {
                 "type": "relation",
                 "id": 6,
@@ -289,14 +357,24 @@ def test_osm_geometry_reconstruction_ways_and_multipolygons() -> None:
             {"type": "way", "id": 8, "center": {"lon": 77.501, "lat": 12.901}, "tags": {"building": "yes"}},
             # 12. Invalid unclosed building way (must be skipped)
             {"type": "way", "id": 9, "tags": {"building": "yes"}, "geometry": [{"lon": 77.5, "lat": 12.9}, {"lon": 77.501, "lat": 12.9}]},
+            # 13. Incomplete relation missing outer member (must be skipped)
+            {
+                "type": "relation",
+                "id": 10,
+                "tags": {"type": "multipolygon", "building": "yes"},
+                "members": [
+                    {"type": "way", "ref": 101, "role": "inner", "geometry": _rect_geom(77.530, 12.900, 77.531, 12.901)},
+                ],
+            },
         ],
     }
 
     gdf, report = convert_osm_overpass_with_report(payload)
-    assert report["converted_feature_count"] == 7
-    assert report["skipped_count"] == 2
+    assert report["converted_feature_count"] == 8
+    assert report["skipped_count"] == 3
     assert report["skipped_reasons"]["center_only_geometry_unusable"] == 1
     assert report["skipped_reasons"]["unclosed_polygon_way"] == 1
+    assert report["skipped_reasons"]["relation_missing_outer_members"] == 1
 
     by_id = {row["osm_id"]: row for _, row in gdf.iterrows()}
     assert by_id[1]["feature_kind"] == "building_polygon"
@@ -304,6 +382,8 @@ def test_osm_geometry_reconstruction_ways_and_multipolygons() -> None:
 
     assert by_id[2]["feature_kind"] == "road_line"
     assert by_id[2]["geometry"].geom_type == "LineString"
+    assert by_id[22]["feature_kind"] == "road_line"
+    assert by_id[22]["geometry"].geom_type == "LineString"
 
     assert by_id[3]["feature_kind"] == "green_space_polygon"
     assert by_id[3]["geometry"].geom_type == "Polygon"
@@ -311,29 +391,29 @@ def test_osm_geometry_reconstruction_ways_and_multipolygons() -> None:
     assert by_id[4]["feature_kind"] == "water_polygon"
     assert by_id[4]["geometry"].geom_type == "Polygon"
 
-    # Relation with hole has 1 interior ring and smaller area than its outer shell.
     rel_hole = by_id[5]["geometry"]
     assert rel_hole.geom_type == "Polygon"
     assert len(rel_hole.interiors) == 1
     assert math.isclose(rel_hole.area, 0.004 * 0.004 - 0.002 * 0.002, rel_tol=1e-6)
 
-    # Relation with multiple outers becomes a MultiPolygon with 2 parts.
     rel_multi = by_id[6]["geometry"]
     assert rel_multi.geom_type == "MultiPolygon"
     assert len(list(rel_multi.geoms)) == 2
 
-    # Node kept strictly as point_only, center-only excluded completely.
     assert by_id[7]["feature_kind"] == "point_only"
     assert by_id[7]["geometry"].geom_type == "Point"
     assert 8 not in by_id
     assert 9 not in by_id
+    assert 10 not in by_id
 
 
 @requires_geospatial
 def test_missing_polygon_and_road_coverage_produce_none_and_trigger_hii_cps_exclusion() -> None:
-    """Tests #13 & #14: Uncovered polygon or road categories produce None/NaN, never zero."""
+    """Uncovered polygon or road categories produce None/NaN, never zero; HII & CPS exclude them."""
     gpd = importlib.import_module("geopandas")
-    shapely_box = importlib.import_module("shapely.geometry").box
+    shapely_geom = importlib.import_module("shapely.geometry")
+    shapely_box = shapely_geom.box
+    LineString = shapely_geom.LineString
 
     zones = gpd.GeoDataFrame(
         [
@@ -352,10 +432,14 @@ def test_missing_polygon_and_road_coverage_produce_none_and_trigger_hii_cps_excl
         assert row["water_ratio"] is None
         assert row["road_length_m"] is None
 
-    # Test #13: Road-only OSM -> road_length_m measured, polygon metrics are None.
-    zones_4326 = zones.to_crs("EPSG:4326")
-    minx, miny, maxx, maxy = zones_4326.total_bounds
-    midy = (miny + maxy) / 2.0
+    # Construct exact geometries in UTM safely interior to Z_A, then transform to EPSG:4326.
+    road_4326 = gpd.GeoSeries(
+        [LineString([(770100.0, 1439250.0), (770400.0, 1439250.0)])],
+        crs="EPSG:32643",
+    ).to_crs("EPSG:4326").iloc[0]
+    road_geom_pts = [{"lon": float(x), "lat": float(y)} for x, y in road_4326.coords]
+
+    # Road-only OSM -> road_length_m measured in Z_A, genuine 0.0 in Z_B; polygon metrics None.
     road_only_gdf = osm_overpass_elements_to_geodataframe(
         {
             "elements": [
@@ -363,23 +447,27 @@ def test_missing_polygon_and_road_coverage_produce_none_and_trigger_hii_cps_excl
                     "type": "way",
                     "id": 91,
                     "tags": {"highway": "secondary"},
-                    "geometry": [{"lon": minx, "lat": midy}, {"lon": (minx + maxx) / 2.0, "lat": midy}],
+                    "geometry": road_geom_pts,
                 }
             ]
         }
     )
     road_only_metrics = compute_zone_land_use_metrics(zones, road_only_gdf, metric_crs="EPSG:32643")
     by_zone_road = {r["zone_id"]: r for r in road_only_metrics}
-    assert by_zone_road["Z_A"]["road_length_m"] is not None and by_zone_road["Z_A"]["road_length_m"] > 0.0
-    assert by_zone_road["Z_B"]["road_length_m"] == 0.0  # genuine measured zero with established road coverage
+    assert by_zone_road["Z_A"]["road_length_m"] is not None
+    assert math.isclose(by_zone_road["Z_A"]["road_length_m"], 300.0, abs_tol=1.0)
+    assert by_zone_road["Z_B"]["road_length_m"] == 0.0
     assert by_zone_road["Z_A"]["building_footprint_ratio"] is None
     assert by_zone_road["Z_A"]["green_space_ratio"] is None
     assert by_zone_road["Z_A"]["water_ratio"] is None
 
-    # Test #14: Polygon-only OSM (no roads) -> building metric measured, road_length_m is None.
-    midx = (minx + maxx) / 2.0
-    dx = (midx - minx) * 0.25
-    dy = (maxy - miny) * 0.25
+    # Building polygon safely interior to Z_A (no roads) -> building measured in Z_A, genuine 0.0 in Z_B; road_length_m None.
+    bldg_4326 = gpd.GeoSeries(
+        [shapely_box(770100.0, 1439100.0, 770400.0, 1439400.0)],
+        crs="EPSG:32643",
+    ).to_crs("EPSG:4326").iloc[0]
+    bldg_geom_pts = [{"lon": float(x), "lat": float(y)} for x, y in bldg_4326.exterior.coords]
+
     poly_only_gdf = osm_overpass_elements_to_geodataframe(
         {
             "elements": [
@@ -387,15 +475,16 @@ def test_missing_polygon_and_road_coverage_produce_none_and_trigger_hii_cps_excl
                     "type": "way",
                     "id": 92,
                     "tags": {"building": "yes"},
-                    "geometry": _rect_geom(minx + dx, miny + dy, midx - dx, maxy - dy),
+                    "geometry": bldg_geom_pts,
                 }
             ]
         }
     )
     poly_only_metrics = compute_zone_land_use_metrics(zones, poly_only_gdf, metric_crs="EPSG:32643")
     by_zone_poly = {r["zone_id"]: r for r in poly_only_metrics}
-    assert by_zone_poly["Z_A"]["building_footprint_ratio"] > 0.0
-    assert by_zone_poly["Z_B"]["building_footprint_ratio"] == 0.0  # genuine measured zero within covered extent
+    assert by_zone_poly["Z_A"]["building_footprint_ratio"] is not None
+    assert by_zone_poly["Z_A"]["building_footprint_ratio"] > 0.3
+    assert by_zone_poly["Z_B"]["building_footprint_ratio"] == 0.0
     assert by_zone_poly["Z_A"]["road_length_m"] is None
     assert by_zone_poly["Z_A"]["green_space_ratio"] is None
     assert by_zone_poly["Z_A"]["water_ratio"] is None

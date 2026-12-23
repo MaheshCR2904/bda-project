@@ -226,8 +226,60 @@ def test_manager_isolates_failure_and_generates_report(
     )
 
     manager = IngestionManager(settings=settings)
-    # Force openstreetmap to succeed via mocked HTTP, while worldpop catalog fails cleanly.
-    osm_bytes = b'{"version": 0.6, "elements": [{"type": "node", "id": 1}]}'
+    # Force openstreetmap to succeed via realistic complete offline Overpass JSON,
+    # while worldpop catalog fails cleanly.
+    osm_payload = {
+        "version": 0.6,
+        "osm3s": {"timestamp_osm_base": "2026-04-01T10:15:30Z"},
+        "elements": [
+            {
+                "type": "way",
+                "id": 1001,
+                "tags": {"building": "yes"},
+                "geometry": [
+                    {"lon": 77.500, "lat": 12.900},
+                    {"lon": 77.501, "lat": 12.900},
+                    {"lon": 77.501, "lat": 12.901},
+                    {"lon": 77.500, "lat": 12.901},
+                    {"lon": 77.500, "lat": 12.900},
+                ],
+            },
+            {
+                "type": "way",
+                "id": 1002,
+                "tags": {"leisure": "park"},
+                "geometry": [
+                    {"lon": 77.502, "lat": 12.900},
+                    {"lon": 77.503, "lat": 12.900},
+                    {"lon": 77.503, "lat": 12.901},
+                    {"lon": 77.502, "lat": 12.901},
+                    {"lon": 77.502, "lat": 12.900},
+                ],
+            },
+            {
+                "type": "way",
+                "id": 1003,
+                "tags": {"natural": "water"},
+                "geometry": [
+                    {"lon": 77.504, "lat": 12.900},
+                    {"lon": 77.505, "lat": 12.900},
+                    {"lon": 77.505, "lat": 12.901},
+                    {"lon": 77.504, "lat": 12.901},
+                    {"lon": 77.504, "lat": 12.900},
+                ],
+            },
+            {
+                "type": "way",
+                "id": 1004,
+                "tags": {"highway": "residential"},
+                "geometry": [
+                    {"lon": 77.500, "lat": 12.902},
+                    {"lon": 77.505, "lat": 12.902},
+                ],
+            },
+        ],
+    }
+    osm_bytes = json.dumps(osm_payload).encode("utf-8")
     manager.downloader.session.request = MagicMock(
         return_value=_mock_response(
             status_code=200,
@@ -247,6 +299,9 @@ def test_manager_isolates_failure_and_generates_report(
     assert report["download_status_counts"]["failed"] == 1
     assert report["download_status_counts"]["unavailable"] == 3
     assert Path(settings["ingestion"]["report_file"]).is_file()
+    osm_meta = [d for d in report["datasets"] if d["dataset_source"] == "openstreetmap"][0]
+    assert osm_meta["observation_date"] == "2026-04-01T10:15:30Z"
+    assert osm_meta["extra"]["snapshot_timestamp"] == "2026-04-01T10:15:30Z"
 
 
 def test_cli_list_sources_and_dry_run(capsys: pytest.CaptureFixture[str]) -> None:
