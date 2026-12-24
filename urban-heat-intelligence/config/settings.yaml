@@ -20,7 +20,7 @@ hdfs:
   webhdfs_port: 9870
   base_path: "/user/urban_heat_intelligence"
   replication_factor: 1
-  command_timeout_seconds: 30
+  command_timeout_seconds: 600
   upload_retries: 2
   retry_delay_seconds: 2.0
   directories:
@@ -166,12 +166,12 @@ ingestion:
     start_date: "2020-03-01"
     end_date: "2020-03-31"
   http:
-    request_timeout_seconds: 30
+    request_timeout_seconds: 60
     retry_count: 3
     retry_delay_seconds: 2.0
     backoff_factor: 2.0
-    chunk_size_bytes: 65536
-    max_file_size_bytes: 104857600
+    chunk_size_bytes: 1048576
+    max_file_size_bytes: 2147483648
     user_agent: "UrbanHeatIntelligence/0.2 (MCA Big Data Research Project)"
   rate_limits:
     default_min_interval_seconds: 1.0
@@ -237,15 +237,27 @@ ingestion:
       temporal_resolution: "annual"
       requires_auth: false
       auth_env_vars: []
-      max_file_size_bytes: 262144000
+      max_file_size_bytes: 2147483648
       license_attribution: "WorldPop (CC BY 4.0)"
     openstreetmap:
       enabled: true
       provider: "OpenStreetMap Overpass API"
       overpass_url: "https://overpass-api.de/api/interpreter"
+      fallback_overpass_urls:
+        - "https://overpass.private.coffee/api/interpreter"
+        - "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
       output_format: "json"
-      timeout_seconds: 60
+      timeout_seconds: 90
       max_response_bytes: 52428800
+      max_merged_file_size_bytes: 2147483648
+      tiled_mode: true
+      max_tile_split_depth: 2
+      tile_grid:
+        buildings: [6, 6]
+        roads: [3, 3]
+        landuse: [1, 1]
+        green_spaces: [1, 1]
+        water_bodies: [1, 1]
       feature_groups:
         - "buildings"
         - "roads"

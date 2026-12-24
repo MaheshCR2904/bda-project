@@ -49,6 +49,7 @@ def clip_raster_to_geometry(
     zones_gdf: Any,
     output_path: str | Path | None = None,
     band_index: int = 1,
+    preserve_source_nodata: bool = False,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Clip a raster band to a GeoDataFrame geometry footprint (reprojecting zones if needed)."""
     rasterio, mask_mod = _require_rasterio()
@@ -86,8 +87,14 @@ def clip_raster_to_geometry(
             dest = Path(output_path)
             dest.parent.mkdir(parents=True, exist_ok=True)
             write_meta = out_meta.copy()
-            write_meta.update({"dtype": "float32", "nodata": -9999.0})
-            out_arr = np.where(np.isnan(arr), -9999.0, arr).astype(np.float32)
+            if preserve_source_nodata and src.nodata is not None:
+                target_dtype = src.dtypes[band_index - 1]
+                target_nodata = src.nodata
+            else:
+                target_dtype = "float32"
+                target_nodata = -9999.0
+            write_meta.update({"dtype": target_dtype, "nodata": target_nodata})
+            out_arr = np.where(np.isnan(arr), target_nodata, arr).astype(target_dtype)
             with rasterio.open(dest, "w", **write_meta) as dst:
                 dst.write(out_arr, 1)
 

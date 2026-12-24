@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import importlib
 import importlib.util
@@ -157,6 +158,19 @@ def _extract_coord_sequence(raw_geom: Any) -> tuple[list[tuple[float, float]] | 
     return coords, None
 
 
+@functools.lru_cache(maxsize=1)
+def _get_shapely_geom_helpers() -> tuple[Any, Any, Any] | None:
+    if (
+        importlib.util.find_spec("shapely") is not None
+        and importlib.util.find_spec("shapely.geometry") is not None
+        and importlib.util.find_spec("shapely.ops") is not None
+    ):
+        geom_mod = importlib.import_module("shapely.geometry")
+        ops_mod = importlib.import_module("shapely.ops")
+        return geom_mod.Polygon, geom_mod.LineString, ops_mod
+    return None
+
+
 def _is_closed_ring_valid(coords: list[tuple[float, float]]) -> bool:
     """Check whether coordinates form a closed ring with >=3 distinct vertices."""
     if len(coords) < 4 or coords[0] != coords[-1]:
@@ -164,11 +178,9 @@ def _is_closed_ring_valid(coords: list[tuple[float, float]]) -> bool:
     distinct = set(coords[:-1])
     if len(distinct) < 3:
         return False
-    if (
-        importlib.util.find_spec("shapely") is not None
-        and importlib.util.find_spec("shapely.geometry") is not None
-    ):
-        polygon_cls = importlib.import_module("shapely.geometry").Polygon
+    helpers = _get_shapely_geom_helpers()
+    if helpers is not None:
+        polygon_cls, _, _ = helpers
         poly = polygon_cls(coords)
         return bool(not poly.is_empty and poly.is_valid and poly.area > 0.0)
     return True
@@ -178,12 +190,9 @@ def _are_segments_stitchable_to_ring(segments: list[list[tuple[float, float]]]) 
     """Verify whether open way segments can connect end-to-end into closed ring(s)."""
     if not segments:
         return False
-    if (
-        importlib.util.find_spec("shapely") is not None
-        and importlib.util.find_spec("shapely.ops") is not None
-    ):
-        linestring_cls = importlib.import_module("shapely.geometry").LineString
-        ops = importlib.import_module("shapely.ops")
+    helpers = _get_shapely_geom_helpers()
+    if helpers is not None:
+        _, linestring_cls, ops = helpers
         lines = [linestring_cls(seg) for seg in segments if len(seg) >= 2]
         if not lines:
             return False
@@ -199,46 +208,12 @@ def _are_segments_stitchable_to_ring(segments: list[list[tuple[float, float]]]) 
     return bool(endpoint_degree) and all(deg >= 2 and deg % 2 == 0 for deg in endpoint_degree.values())
 
 
-def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
-    """Run OSM-domain integrity, geometry, duplicate, and timestamp validation."""
-    if not isinstance(payload, dict):
-        return ValidationResult(False, "failed", "OSM Overpass payload must be a JSON object.")
-
-    if "elements" not in payload or not isinstance(payload["elements"], list):
-        return ValidationResult(
-            False, "failed", "OSM Overpass payload must contain an 'elements' array."
-        )
-
-    elements: list[Any] = payload["elements"]
-    if len(elements) == 0:
-        return ValidationResult(
-            False, "failed", "OSM Overpass response contains an empty 'elements' array."
-        )
-
-    # Extract and validate snapshot timestamp from osm3s.timestamp_osm_base when supplied.
-    snapshot_timestamp: str | None = None
-    osm3s = payload.get("osm3s")
-    if osm3s is not None:
-        if not isinstance(osm3s, dict):
-            return ValidationResult(False, "failed", "OSM 'osm3s' header must be an object.")
-        raw_ts = osm3s.get("timestamp_osm_base")
-        if raw_ts is not None:
-            if not isinstance(raw_ts, str) or not raw_ts.strip():
-                return ValidationResult(
-                    False, "failed", "OSM 'osm3s.timestamp_osm_base' must be a non-empty string."
-                )
-            ts_str = raw_ts.strip()
-            try:
-                datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-            except ValueError as exc:
-                return ValidationResult(
-                    False,
-                    "failed",
-                    f"Invalid ISO-8601 osm3s.timestamp_osm_base '{ts_str}': {exc}",
-                )
-            snapshot_timestamp = ts_str
-
-    element_counts = {"total": len(elements), "node": 0, "way": 0, "relation": 0}
+def _validate_osm_overpass_stream_header_and_elements(
+    snapshot_timestamp: str | None,
+    elements_iter: Any,
+) -> ValidationResult:
+    """Validate an iterable of OSM Overpass element dicts without loading all into RAM at once."""
+    element_counts = {"total": 0, "node": 0, "way": 0, "relation": 0}
     geometry_counts = {
         "building_polygons": 0,
         "green_space_polygons": 0,
@@ -257,7 +232,8 @@ def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
     def _record_skip(reason: str) -> None:
         skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
 
-    for idx, elem in enumerate(elements):
+    for idx, elem in enumerate(elements_iter):
+        element_counts["total"] += 1
         if not isinstance(elem, dict):
             return ValidationResult(
                 False, "failed", f"Malformed OSM element at index {idx}: expected object."
@@ -355,7 +331,6 @@ def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
                     geometry_counts["complete_polygons"] += 1
             continue
 
-        # relation
         members = elem.get("members")
         if not isinstance(members, list) or len(members) == 0:
             if isinstance(elem.get("center"), dict):
@@ -423,6 +398,11 @@ def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
         elif category.startswith("landuse_"):
             geometry_counts["landuse_polygons"] += 1
 
+    if element_counts["total"] == 0:
+        return ValidationResult(
+            False, "failed", "OSM Overpass response contains an empty 'elements' array."
+        )
+
     limitations: list[str] = []
     if snapshot_timestamp is None:
         limitations.append("osm3s.timestamp_osm_base not supplied; exact snapshot time unknown.")
@@ -479,13 +459,108 @@ def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
     )
 
 
+def validate_osm_overpass_payload(payload: Any) -> ValidationResult:
+    """Run OSM-domain integrity, geometry, duplicate, and timestamp validation."""
+    if not isinstance(payload, dict):
+        return ValidationResult(False, "failed", "OSM Overpass payload must be a JSON object.")
+
+    remark = payload.get("remark")
+    if isinstance(remark, str) and any(
+        err_kw in remark.lower()
+        for err_kw in ("runtime error", "timed out", "out of memory", "error:")
+    ):
+        return ValidationResult(
+            False,
+            "failed",
+            f"OSM Overpass response reported server remark error (possible truncation): {remark}",
+        )
+
+    if "elements" not in payload or not isinstance(payload["elements"], list):
+        return ValidationResult(
+            False, "failed", "OSM Overpass payload must contain an 'elements' array."
+        )
+
+    elements: list[Any] = payload["elements"]
+    if len(elements) == 0:
+        return ValidationResult(
+            False, "failed", "OSM Overpass response contains an empty 'elements' array."
+        )
+
+    snapshot_timestamp: str | None = None
+    osm3s = payload.get("osm3s")
+    if osm3s is not None:
+        if not isinstance(osm3s, dict):
+            return ValidationResult(False, "failed", "OSM 'osm3s' header must be an object.")
+        raw_ts = osm3s.get("timestamp_osm_base")
+        if raw_ts is not None:
+            if not isinstance(raw_ts, str) or not raw_ts.strip():
+                return ValidationResult(
+                    False, "failed", "OSM 'osm3s.timestamp_osm_base' must be a non-empty string."
+                )
+            ts_str = raw_ts.strip()
+            try:
+                datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except ValueError as exc:
+                return ValidationResult(
+                    False,
+                    "failed",
+                    f"Invalid ISO-8601 osm3s.timestamp_osm_base '{ts_str}': {exc}",
+                )
+            snapshot_timestamp = ts_str
+
+    return _validate_osm_overpass_stream_header_and_elements(
+        snapshot_timestamp=snapshot_timestamp,
+        elements_iter=elements,
+    )
+
+
 def validate_osm_overpass_file(file_path: Path) -> ValidationResult:
-    """Validate an Overpass JSON file against OSM domain integrity and geometry rules."""
-    if is_html_error_payload(file_path):
+    """Validate an Overpass JSON file against OSM domain integrity and geometry rules.
+
+    Supports streaming line-by-line element parsing for line-delimited merged
+    Overpass extracts (O(1) element memory) and standard JSON fallback.
+    """
+    path = Path(file_path)
+    if is_html_error_payload(path):
         return ValidationResult(False, "failed", "Received HTML payload instead of OSM JSON.")
+
     try:
-        parsed = json.loads(Path(file_path).read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        with path.open("r", encoding="utf-8") as fh:
+            first_line = fh.readline()
+            if first_line.rstrip().endswith('"elements": ['):
+                header_obj = json.loads(first_line.rstrip()[:-1] + "[]}")
+                remark = header_obj.get("remark")
+                if isinstance(remark, str) and any(
+                    err_kw in remark.lower()
+                    for err_kw in ("runtime error", "timed out", "out of memory", "error:")
+                ):
+                    return ValidationResult(
+                        False,
+                        "failed",
+                        f"OSM Overpass response reported server remark error: {remark}",
+                    )
+                snapshot_timestamp: str | None = None
+                osm3s = header_obj.get("osm3s")
+                if isinstance(osm3s, dict) and isinstance(osm3s.get("timestamp_osm_base"), str):
+                    snapshot_timestamp = osm3s["timestamp_osm_base"].strip()
+                    datetime.fromisoformat(snapshot_timestamp.replace("Z", "+00:00"))
+
+                def _iter_lines() -> Any:
+                    for raw_line in fh:
+                        stripped = raw_line.strip()
+                        if not stripped or stripped == "]}" or stripped == "] }":
+                            break
+                        if stripped.endswith(","):
+                            stripped = stripped[:-1]
+                        yield json.loads(stripped)
+
+                return _validate_osm_overpass_stream_header_and_elements(
+                    snapshot_timestamp=snapshot_timestamp,
+                    elements_iter=_iter_lines(),
+                )
+
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         return ValidationResult(False, "failed", f"Invalid JSON content: {exc}")
     return validate_osm_overpass_payload(parsed)
 

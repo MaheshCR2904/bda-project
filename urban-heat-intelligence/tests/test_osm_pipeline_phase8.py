@@ -157,7 +157,18 @@ def test_osm_validation_rejects_duplicate_element_ids() -> None:
 
 
 def test_osm_validation_rejects_missing_or_invalid_geometry_and_bad_relations() -> None:
-    """Missing/unclosed geometries and incomplete/invalid relation members are skipped and fail."""
+    """Missing/unclosed geometries, Overpass remark errors, and bad relations fail."""
+    remark_res = validate_osm_overpass_payload(
+        {
+            "version": 0.6,
+            "remark": "runtime error: Query timed out in \"recurse\" at line 5.",
+            "elements": [
+                {"type": "way", "id": 1, "tags": {"building": "yes"}, "geometry": _rect_geom(77.5, 12.9, 77.51, 12.91)}
+            ],
+        }
+    )
+    assert remark_res.is_valid is False
+    assert "remark error" in remark_res.reason.lower()
     payload = {
         "version": 0.6,
         "elements": [
@@ -223,6 +234,7 @@ def test_osm_temporal_metadata_uses_snapshot_timestamp_not_historical_request(
     settings["ingestion"]["download_dir"] = str(tmp_path / "raw")
     settings["ingestion"]["metadata_dir"] = str(tmp_path / "meta")
     settings["ingestion"]["date_range"] = {"start_date": "2020-03-01", "end_date": "2020-03-31"}
+    settings["ingestion"]["sources"]["openstreetmap"]["tiled_mode"] = False
 
     city_cfg = copy.deepcopy(get_cities()["cities"]["bengaluru"])
     city_cfg["geography"]["bounding_box"] = {
@@ -505,3 +517,180 @@ def test_missing_polygon_and_road_coverage_produce_none_and_trigger_hii_cps_excl
     valid_cps, excluded_cps, _ = validate_cooling_priority_inputs(df_cps)
     assert len(valid_cps) == 0
     assert len(excluded_cps) == 2
+
+
+def test_osm_tiled_merge_deduplicates_across_tiles_and_blocks_partial_failure(
+    tmp_path: Path,
+) -> None:
+    """Tiled Overpass acquisition merges/deduplicates elements across tiles and fails cleanly on tile error."""
+    settings = copy.deepcopy(get_settings())
+    settings["ingestion"]["download_dir"] = str(tmp_path / "raw")
+    settings["ingestion"]["metadata_dir"] = str(tmp_path / "meta")
+    settings["ingestion"]["rate_limits"]["overpass_min_interval_seconds"] = 0.0
+    osm_cfg = settings["ingestion"]["sources"]["openstreetmap"]
+    osm_cfg["tiled_mode"] = True
+    osm_cfg["max_tile_split_depth"] = 0
+    osm_cfg["feature_groups"] = ["buildings", "roads"]
+    osm_cfg["tile_grid"] = {"buildings": [1, 2], "roads": [1, 1]}
+
+    city_cfg = copy.deepcopy(get_cities()["cities"]["bengaluru"])
+    city_cfg["geography"]["bounding_box"] = {
+        "min_lon": 77.50,
+        "min_lat": 12.90,
+        "max_lon": 77.54,
+        "max_lat": 12.92,
+        "status": "TEST_FIXTURE_ONLY",
+    }
+
+    tile_b1 = json.dumps(
+        {
+            "version": 0.6,
+            "osm3s": {"timestamp_osm_base": "2026-12-23T02:30:00Z"},
+            "elements": [
+                {"type": "way", "id": 101, "tags": {"building": "yes"}, "geometry": _rect_geom(77.50, 12.90, 77.52, 12.91)},
+            ],
+        }
+    ).encode("utf-8")
+    tile_b2 = json.dumps(
+        {
+            "version": 0.6,
+            "osm3s": {"timestamp_osm_base": "2026-12-23T02:31:00Z"},
+            "elements": [
+                # Same building way id=101 crossing tile seam must be deduplicated cleanly
+                {"type": "way", "id": 101, "tags": {"building": "yes"}, "geometry": _rect_geom(77.50, 12.90, 77.52, 12.91)},
+                {"type": "way", "id": 102, "tags": {"building": "yes"}, "geometry": _rect_geom(77.52, 12.90, 77.54, 12.91)},
+            ],
+        }
+    ).encode("utf-8")
+    tile_r1 = json.dumps(
+        {
+            "version": 0.6,
+            "osm3s": {"timestamp_osm_base": "2026-12-23T02:32:00Z"},
+            "elements": [
+                {"type": "way", "id": 201, "tags": {"highway": "residential"}, "geometry": [{"lon": 77.50, "lat": 12.915}, {"lon": 77.54, "lat": 12.915}]},
+            ],
+        }
+    ).encode("utf-8")
+
+    adapter = OpenStreetMapSourceAdapter()
+    dl = StreamDownloader(retry_count=0)
+    dl.session.request = MagicMock(
+        side_effect=[
+            _mock_http_response(tile_b1),
+            _mock_http_response(tile_b2),
+            _mock_http_response(tile_r1),
+        ]
+    )
+    ctx = IngestionContext(
+        settings=settings,
+        ingestion_config=settings["ingestion"],
+        city_config=city_cfg,
+        date_range=DateRange(start_date="2020-03-01", end_date="2020-03-31"),
+        downloader=dl,
+        metadata_store=MetadataStore(tmp_path / "meta"),
+        logger=logging.getLogger("test_tiled_osm"),
+    )
+    rec = adapter.ingest(ctx)[0]
+    assert rec.download_status == "downloaded"
+    assert rec.validation_status == "validated"
+    assert rec.observation_date == "2026-12-23T02:32:00Z"
+    assert rec.extra["tiled_merge"]["raw_elements_before_dedup"] == 4
+    assert rec.extra["tiled_merge"]["unique_elements_after_dedup"] == 3
+
+    # Repeat run reuses validated merged file without calling Overpass again.
+    dl.session.request = MagicMock(side_effect=AssertionError("Must reuse validated OSM file"))
+    rec2 = adapter.ingest(ctx)[0]
+    assert rec2.download_status == "skipped"
+    assert rec2.validation_status == "validated"
+
+
+def test_osm_tiled_fallback_endpoint_and_cached_subtile_resume(tmp_path: Path) -> None:
+    """Tiled OSM acquisition fails over on primary HTTP 502 and resumes directly into cached sub-tiles."""
+    settings = copy.deepcopy(get_settings())
+    settings["ingestion"]["download_dir"] = str(tmp_path / "raw")
+    settings["ingestion"]["metadata_dir"] = str(tmp_path / "meta")
+    settings["ingestion"]["rate_limits"]["overpass_min_interval_seconds"] = 0.0
+    osm_cfg = settings["ingestion"]["sources"]["openstreetmap"]
+    osm_cfg["tiled_mode"] = True
+    osm_cfg["max_tile_split_depth"] = 1
+    osm_cfg["feature_groups"] = ["buildings"]
+    osm_cfg["tile_grid"] = {"buildings": [1, 1]}
+    osm_cfg["overpass_url"] = "https://primary.overpass.test/api/interpreter"
+    osm_cfg["fallback_overpass_urls"] = ["https://fallback.overpass.test/api/interpreter"]
+
+    city_cfg = copy.deepcopy(get_cities()["cities"]["bengaluru"])
+    city_cfg["geography"]["bounding_box"] = {
+        "min_lon": 77.50,
+        "min_lat": 12.90,
+        "max_lon": 77.54,
+        "max_lat": 12.92,
+        "status": "TEST_FIXTURE_ONLY",
+    }
+
+    fail_502 = MagicMock()
+    fail_502.status_code = 502
+    fail_502.headers = {}
+    fail_502.__enter__.return_value = fail_502
+    fail_502.__exit__.return_value = False
+
+    valid_payload = json.dumps(
+        {
+            "version": 0.6,
+            "osm3s": {"timestamp_osm_base": "2026-12-24T00:10:00Z"},
+            "elements": [
+                {"type": "way", "id": 301, "tags": {"building": "yes"}, "geometry": _rect_geom(77.50, 12.90, 77.52, 12.91)},
+            ],
+        }
+    ).encode("utf-8")
+
+    seen_urls: list[str] = []
+
+    def _route_request(method, url, **_kwargs):
+        seen_urls.append(url)
+        if "primary.overpass.test" in url:
+            return fail_502
+        return _mock_http_response(valid_payload)
+
+    adapter = OpenStreetMapSourceAdapter()
+    dl = StreamDownloader(retry_count=0)
+    dl.session.request = MagicMock(side_effect=_route_request)
+    ctx = IngestionContext(
+        settings=settings,
+        ingestion_config=settings["ingestion"],
+        city_config=city_cfg,
+        date_range=DateRange(start_date="2020-03-01", end_date="2020-03-31"),
+        downloader=dl,
+        metadata_store=MetadataStore(tmp_path / "meta"),
+        logger=logging.getLogger("test_osm_failover"),
+    )
+    rec = adapter.ingest(ctx)[0]
+    assert rec.download_status == "downloaded"
+    assert rec.validation_status == "validated"
+    assert seen_urls == [
+        "https://primary.overpass.test/api/interpreter",
+        "https://fallback.overpass.test/api/interpreter",
+    ]
+
+    # Now test cached sub-tile resume when parent tile is absent and all 4 q* sub-tiles exist.
+    merged = tmp_path / "raw" / "openstreetmap" / "osm_bengaluru_urban_features.json"
+    merged.unlink()
+    tiles_dir = tmp_path / "raw" / "openstreetmap" / "tiles"
+    (tiles_dir / "bengaluru_buildings_r0_c0.json").unlink()
+    for q in ("q00", "q01", "q10", "q11"):
+        sub_bytes = json.dumps(
+            {
+                "version": 0.6,
+                "osm3s": {"timestamp_osm_base": "2026-12-24T00:15:00Z"},
+                "elements": [
+                    {"type": "way", "id": 400 + int(q[1:]), "tags": {"building": "yes"}, "geometry": _rect_geom(77.50, 12.90, 77.51, 12.91)},
+                ],
+            }
+        ).encode("utf-8")
+        (tiles_dir / f"bengaluru_buildings_r0_c0_{q}.json").write_bytes(sub_bytes)
+
+    dl.session.request = MagicMock(side_effect=AssertionError("Should resume directly from cached sub-tiles"))
+    rec_sub = adapter.ingest(ctx)[0]
+    assert rec_sub.download_status == "downloaded"
+    assert rec_sub.validation_status == "validated"
+    assert rec_sub.extra["tiled_merge"]["tile_file_count"] == 4
+    assert rec_sub.extra["tiled_merge"]["unique_elements_after_dedup"] == 4

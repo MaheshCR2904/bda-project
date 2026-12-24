@@ -116,7 +116,7 @@ def check_real_data_activation(
                 and r.validation_status == "validated"
                 and r.download_status in {"downloaded", "skipped"}
                 and r.local_file_path
-                and Path(r.local_file_path).is_file()
+                and resolve_project_path(r.local_file_path).is_file()
             ]
             if not src_records:
                 blockers.append(
@@ -130,7 +130,7 @@ def check_real_data_activation(
             checksum_ok = False
             for rec in src_records:
                 if rec.sha256_checksum and rec.local_file_path:
-                    if compute_sha256(Path(rec.local_file_path)) == rec.sha256_checksum:
+                    if compute_sha256(resolve_project_path(rec.local_file_path)) == rec.sha256_checksum:
                         checksum_ok = True
                         break
                 elif rec.local_file_path:

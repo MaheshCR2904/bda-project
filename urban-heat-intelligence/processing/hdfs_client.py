@@ -314,7 +314,7 @@ class HDFSClient:
         put_args = ["dfs", "-put"]
         if overwrite:
             put_args.append("-f")
-        put_args.extend([str(src), target])
+        put_args.extend([src.resolve().as_uri(), target])
 
         attempts = self.upload_retries + 1
         last_err = "Unknown HDFS upload error."

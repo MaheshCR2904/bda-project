@@ -30,8 +30,21 @@ class ConfigurationError(RuntimeError):
 
 
 def resolve_project_path(path_value: str | Path) -> Path:
-    """Resolve a relative path against the project root."""
-    candidate = Path(path_value)
+    """Resolve relative or cross-OS (Windows/WSL2) paths safely against PROJECT_ROOT."""
+    raw = str(path_value).strip()
+    candidate = Path(raw)
+    if candidate.is_absolute() and candidate.exists():
+        return candidate
+
+    normalized = raw.replace("\\", "/")
+    marker = f"/{PROJECT_ROOT.name}/"
+    idx = normalized.lower().find(marker.lower())
+    if idx != -1:
+        rel_part = normalized[idx + len(marker) :]
+        rel_resolved = (PROJECT_ROOT / rel_part).resolve()
+        if rel_resolved.exists():
+            return rel_resolved
+
     if candidate.is_absolute():
         return candidate
     return (PROJECT_ROOT / candidate).resolve()

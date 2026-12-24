@@ -99,7 +99,10 @@ def sync_validated_to_hdfs(
             )
             continue
 
-        if not rec.local_file_path or not Path(rec.local_file_path).is_file():
+        local_file = (
+            resolve_project_path(rec.local_file_path) if rec.local_file_path else None
+        )
+        if local_file is None or not local_file.is_file():
             results.append(
                 PipelineDatasetResult(
                     dataset_name=rec.dataset_name,
@@ -111,7 +114,6 @@ def sync_validated_to_hdfs(
             )
             continue
 
-        local_file = Path(rec.local_file_path)
         if rec.sha256_checksum:
             actual_sha = compute_sha256(local_file)
             if actual_sha != rec.sha256_checksum:

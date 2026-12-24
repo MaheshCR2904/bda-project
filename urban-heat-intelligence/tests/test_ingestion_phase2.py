@@ -210,6 +210,7 @@ def test_manager_isolates_failure_and_generates_report(
     settings["ingestion"]["download_dir"] = str(tmp_path / "raw")
     settings["ingestion"]["metadata_dir"] = str(tmp_path / "metadata")
     settings["ingestion"]["report_file"] = str(tmp_path / "metadata" / "ingestion_report.json")
+    settings["ingestion"]["sources"]["openstreetmap"]["tiled_mode"] = False
 
     # Provide a verified test-only bounding box via mocked cities config.
     cities_payload = copy.deepcopy(get_cities())

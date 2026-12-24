@@ -171,3 +171,19 @@ def test_environment_check_handles_missing_commands_gracefully(
     assert len(results) >= 8
     report = environment_check.format_report(results)
     assert "Environment Validation Report" in report
+
+
+def test_resolve_project_path_remaps_cross_os_project_paths() -> None:
+    """Verify cross-OS absolute paths under urban-heat-intelligence resolve to active PROJECT_ROOT."""
+    win_style = (
+        "D:\\SEM3\\bda project\\urban-heat-intelligence\\data\\external\\"
+        "greater_bengaluru_wards_2025_validated.geojson"
+    )
+    posix_style = (
+        "/mnt/d/SEM3/bda project/urban-heat-intelligence/data/external/"
+        "greater_bengaluru_wards_2025_validated.geojson"
+    )
+    expected = (PROJECT_ROOT / "data/external/greater_bengaluru_wards_2025_validated.geojson").resolve()
+    assert resolve_project_path(win_style).resolve() == expected
+    assert resolve_project_path(posix_style).resolve() == expected
+    assert expected.is_file()
