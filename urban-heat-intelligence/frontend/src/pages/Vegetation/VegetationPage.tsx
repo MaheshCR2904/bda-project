@@ -9,8 +9,8 @@ import { useDashboard } from "../../hooks/useDashboardContext";
 import { formatMetric } from "../../utils/formatters";
 
 export function VegetationPage() {
-  const { city } = useDashboard();
-  const query = useApiQuery((signal) => fetchInequality(city, signal), [city]);
+  const { city, refreshTick } = useDashboard();
+  const query = useApiQuery((signal) => fetchInequality(city, signal), [city, refreshTick]);
 
   if (query.loading) return <LoadingSkeleton cards={3} />;
   if (query.error) {

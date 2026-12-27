@@ -1,7 +1,9 @@
 import { Suspense, lazy } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { LoadingSkeleton } from "./components/common/LoadingSkeleton";
 import { AppShell } from "./components/layout/AppShell";
+import { AuthProvider } from "./hooks/useAuth";
 import { DashboardProvider } from "./hooks/useDashboardContext";
 
 const OverviewPage = lazy(() =>
@@ -46,6 +48,18 @@ const SystemStatusPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/Settings/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
+const LoginPage = lazy(() =>
+  import("./pages/Auth/LoginPage").then((m) => ({ default: m.LoginPage }))
+);
+const RegisterPage = lazy(() =>
+  import("./pages/Auth/RegisterPage").then((m) => ({ default: m.RegisterPage }))
+);
+const ProfilePage = lazy(() =>
+  import("./pages/Profile/ProfilePage").then((m) => ({ default: m.ProfilePage }))
+);
+const AdminPage = lazy(() =>
+  import("./pages/Admin/AdminPage").then((m) => ({ default: m.AdminPage }))
+);
 
 export function AppRoutes() {
   return (
@@ -62,6 +76,24 @@ export function AppRoutes() {
           <Route path="/data-sources" element={<DataSourcesPage />} />
           <Route path="/system-status" element={<SystemStatusPage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route
+            path="/profile"
+            element={
+              <ProtectedRoute>
+                <ProfilePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
@@ -72,9 +104,11 @@ export function AppRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
-      <DashboardProvider>
-        <AppRoutes />
-      </DashboardProvider>
+      <AuthProvider>
+        <DashboardProvider>
+          <AppRoutes />
+        </DashboardProvider>
+      </AuthProvider>
     </BrowserRouter>
   );
 }

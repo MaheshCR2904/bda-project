@@ -13,6 +13,13 @@ numpy>=1.26.0
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 
+# Phase B Operational Database & Authentication (PyMongo Async + Argon2id + PyJWT)
+pymongo>=4.9.0
+dnspython>=2.6.0
+argon2-cffi>=23.1.0
+PyJWT>=2.9.0
+email-validator>=2.1.0
+
 # HTTP Client & Testing
 requests>=2.31.0
 httpx>=0.27.0

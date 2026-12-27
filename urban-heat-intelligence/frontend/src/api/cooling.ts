@@ -18,7 +18,13 @@ export function fetchCoolingStatus(
 }
 
 export function fetchCoolingPriority(
-  params?: { city?: string; category?: string; limit?: number; offset?: number },
+  params?: {
+    city?: string;
+    category?: string;
+    zone_id?: string;
+    limit?: number;
+    offset?: number;
+  },
   signal?: AbortSignal
 ): Promise<CoolingPriorityResponse> {
   return getWithRetry<CoolingPriorityResponse>("/api/cooling/priority", {

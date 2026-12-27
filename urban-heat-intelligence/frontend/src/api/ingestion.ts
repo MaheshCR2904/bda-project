@@ -3,6 +3,7 @@ import type {
   IngestionDatasetsResponse,
   IngestionReportResponse,
   IngestionSourcesResponse,
+  IntegrityVerifyResponse,
 } from "../types/api";
 
 export function fetchIngestionSources(
@@ -31,6 +32,21 @@ export function fetchIngestionReport(
 ): Promise<IngestionReportResponse> {
   return getWithRetry<IngestionReportResponse>("/api/ingestion/report", {
     params: city ? { city } : undefined,
+    signal,
+  });
+}
+
+export function verifyIngestionChecksums(
+  city?: string,
+  forceRehash = true,
+  signal?: AbortSignal
+): Promise<IntegrityVerifyResponse> {
+  return getWithRetry<IntegrityVerifyResponse>("/api/ingestion/verify", {
+    params: {
+      ...(city ? { city } : {}),
+      force_rehash: forceRehash,
+    },
+    timeout: 60000,
     signal,
   });
 }

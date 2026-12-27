@@ -157,6 +157,26 @@ backend:
     - "http://localhost:5173"
     - "http://127.0.0.1:5173"
 
+mongodb:
+  # Set MONGODB_URI in local .env (never commit credentials to settings.yaml).
+  database_name: "urban_heat_intelligence"
+  server_selection_timeout_ms: 5000
+  connect_timeout_ms: 5000
+  audit_retention_days: 90
+  audit_auto_expire_enabled: false
+
+auth:
+  # Set JWT_SECRET_KEY in local .env (>= 32 random bytes).
+  algorithm: "HS256"
+  issuer: "urban-heat-intelligence"
+  audience: "urban-heat-intelligence-client"
+  access_token_expire_minutes: 15
+  refresh_token_expire_days: 7
+  refresh_cookie_name: "uhi_refresh_token"
+  csrf_cookie_name: "uhi_csrf_token"
+  cookie_samesite: "lax"
+  cookie_secure: false # Enforced true automatically in production environment
+
 ingestion:
   default_city: "bengaluru"
   download_dir: "data/raw"

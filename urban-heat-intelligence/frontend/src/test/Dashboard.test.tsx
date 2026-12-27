@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
-import { apiClient } from "../api/client";
+import { apiClient, clearAuthSessionTokens } from "../api/client";
+import { AuthProvider } from "../hooks/useAuth";
 import { DashboardProvider } from "../hooks/useDashboardContext";
 
 // Mock Plotly component to avoid requiring canvas/WebGL internals in jsdom
@@ -14,14 +15,63 @@ vi.mock("../components/charts/PlotlyChart", () => ({
   ),
 }));
 
-// Mock React Leaflet primitives so map mount can be verified cleanly in jsdom
+// Mock React Leaflet primitives so map mount, ward selection, and basemap failure can be verified in jsdom
 vi.mock("react-leaflet", () => ({
   MapContainer: ({ children }: { children: unknown }) => (
     <div data-testid="leaflet-map">{children as React.ReactNode}</div>
   ),
-  TileLayer: ({ attribution }: { attribution?: string }) => (
-    <div data-testid="leaflet-tile-layer" data-attribution={attribution} />
+  TileLayer: ({
+    attribution,
+    eventHandlers,
+  }: {
+    attribution?: string;
+    eventHandlers?: { tileerror?: () => void };
+  }) => (
+    <div data-testid="leaflet-tile-layer" data-attribution={attribution}>
+      <button
+        type="button"
+        data-testid="simulate-tileerror"
+        onClick={() => eventHandlers?.tileerror?.()}
+      >
+        Simulate Tile Error
+      </button>
+    </div>
   ),
+  GeoJSON: ({
+    data,
+    onEachFeature,
+  }: {
+    data: { features?: Array<{ properties?: Record<string, unknown> }> };
+    onEachFeature?: (feat: unknown, layer: unknown) => void;
+  }) => {
+    const features = data?.features ?? [];
+    return (
+      <div data-testid="leaflet-geojson" data-feature-count={features.length}>
+        {features.map((feat, idx) => {
+          const clickHandlers: Array<() => void> = [];
+          const mockLayer = {
+            bindTooltip: vi.fn(),
+            on: (handlers: { click?: () => void }) => {
+              if (handlers.click) clickHandlers.push(handlers.click);
+            },
+          };
+          onEachFeature?.(feat, mockLayer);
+          const wardKey = String(feat.properties?.ward_key ?? `ward_${idx}`);
+          return (
+            <button
+              key={wardKey}
+              type="button"
+              data-testid={`ward-${wardKey}`}
+              onClick={() => clickHandlers.forEach((fn) => fn())}
+            >
+              {wardKey}
+            </button>
+          );
+        })}
+      </div>
+    );
+  },
+  useMap: () => ({ fitBounds: vi.fn() }),
 }));
 
 const TEST_FIXTURE_ROOT = {
@@ -64,12 +114,106 @@ const TEST_FIXTURE_BLOCKED_STATUS = {
   recommendations_available: false,
 };
 
+const TEST_FIXTURE_BOUNDARY = {
+  city: "bengaluru",
+  boundary_id: "bengaluru_greater_bengaluru_wards_2025_validated",
+  dataset_name: "Proposed 2025 Greater Bengaluru Authority ward dataset",
+  geometry_type: "Polygon",
+  crs: "EPSG:4326",
+  analysis_crs: "EPSG:32643",
+  feature_count: 1,
+  ward_id_field: "ward_key",
+  bounding_box: {
+    min_lon: 77.45,
+    min_lat: 12.83,
+    max_lon: 77.78,
+    max_lat: 13.14,
+  },
+  centroid: { lat: 12.9763, lon: 77.603 },
+  validation_status: "validated_geometry_pending_licence_verification",
+  provenance: {},
+  limitations: [
+    "Proposed 2025 Greater Bengaluru Authority ward dataset (not an officially verified BBMP boundary).",
+  ],
+  geojson: {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {
+          ward_key: "West_25",
+          ward_name: "Vinayaka Layout",
+          Corporation: "West",
+          zone_name: "Rajarajeshwarinagar",
+        },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [77.5, 12.9],
+              [77.51, 12.9],
+              [77.51, 12.91],
+              [77.5, 12.91],
+              [77.5, 12.9],
+            ],
+          ],
+        },
+      },
+    ],
+  },
+};
+
+const TEST_FIXTURE_SYSTEM_STATUS = {
+  city: "bengaluru",
+  backend: {
+    status: "ok",
+    environment: "development",
+    python_executable: "/home/mahi/.venvs/spark-py312/bin/python",
+    python_version: "3.12.16",
+    platform_system: "Linux",
+    platform_release: "5.15-microsoft-standard-WSL2",
+    is_wsl: true,
+    expected_wsl_venv: "/home/mahi/.venvs/spark-py312/bin/python",
+    runtime_matches_intended_wsl: true,
+  },
+  geospatial: {
+    core_libs_ready: true,
+    dependencies: { shapely: true, pyproj: true, geopandas: true, rasterio: true, scipy: true, sedona: false },
+  },
+  infrastructure: {
+    hdfs: { status: "unavailable", namenode_reachable: false, hdfs_cli_found: true, default_fs: "hdfs://localhost:9000", message: "HDFS stopped." },
+    spark: { status: "available", pyspark_available: true, pyspark_version: "3.5.10", spark_home: "/home/mahi/spark", master: "local[*]", expected_wsl_venv: "/home/mahi/.venvs/spark-py312/bin/python", message: "PySpark 3.5.10 available." },
+  },
+  boundary: {
+    available: true,
+    status: "available",
+    city: "bengaluru",
+    dataset_name: "Proposed 2025 Greater Bengaluru Authority ward dataset",
+    crs: "EPSG:4326",
+    feature_count: 369,
+    limitations: ["Not an officially verified BBMP boundary."],
+  },
+  dataset_registry: {
+    total_records: 2,
+    download_status_counts: { downloaded: 2 },
+    validation_status_counts: { validated: 2 },
+    validated_sources: ["openstreetmap", "worldpop"],
+    sources: [],
+  },
+  layer_availability: [
+    { layer_id: "ward_boundaries", label: "Greater Bengaluru Ward Boundaries", resolution: "Vector", domain: "Administrative", status: "available", blocker_category: "none", reason: "369 wards in EPSG:4326.", required_action: "None." },
+    { layer_id: "landsat_lst", label: "Landsat LST", resolution: "30m", domain: "Satellite LST", status: "unavailable", blocker_category: "credentials", reason: "Thermal raster not acquired.", required_action: "Configure USGS EROS credentials." },
+  ],
+};
+
 function installBlockedApiMocks() {
   return vi.spyOn(apiClient, "get").mockImplementation(async (url: string) => {
     if (url === "/") return { data: TEST_FIXTURE_ROOT };
     if (url === "/api/health") return { data: TEST_FIXTURE_HEALTH };
     if (url === "/api/analytics/status") return { data: TEST_FIXTURE_BLOCKED_STATUS };
     if (url === "/api/cooling/status") return { data: TEST_FIXTURE_BLOCKED_STATUS };
+    if (url === "/api/system/status") return { data: TEST_FIXTURE_SYSTEM_STATUS };
+    if (url === "/api/geo/boundary") return { data: TEST_FIXTURE_BOUNDARY };
     if (url === "/api/ingestion/report") {
       return {
         data: {
@@ -147,9 +291,11 @@ function installBlockedApiMocks() {
 function renderAtRoute(route: string) {
   return render(
     <MemoryRouter initialEntries={[route]}>
-      <DashboardProvider>
-        <AppRoutes />
-      </DashboardProvider>
+      <AuthProvider>
+        <DashboardProvider>
+          <AppRoutes />
+        </DashboardProvider>
+      </AuthProvider>
     </MemoryRouter>
   );
 }
@@ -157,6 +303,10 @@ function renderAtRoute(route: string) {
 describe("Urban Heat Intelligence Phase 7 Dashboard", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearAuthSessionTokens();
+    document.cookie = "uhi_csrf_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+    window.localStorage?.clear?.();
+    window.sessionStorage?.clear?.();
   });
 
   it("connects to health API and displays honest blocked state on Overview without substituting zero", async () => {
@@ -204,7 +354,7 @@ describe("Urban Heat Intelligence Phase 7 Dashboard", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "System Status" }));
     await waitFor(() => {
-      expect(screen.getByText(/Backend Service Health/i)).toBeInTheDocument();
+      expect(screen.getByText(/Backend Runtime/i)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("link", { name: "Vegetation Analysis" }));
@@ -215,38 +365,73 @@ describe("Urban Heat Intelligence Phase 7 Dashboard", () => {
     });
   });
 
-  it("keeps HeatMap in honest empty state when spatial prerequisites are blocked, and mounts Leaflet only when ready", async () => {
+  it("renders HeatMap Bengaluru boundary independently of HII/thermal status, supports ward selection, and survives basemap errors", async () => {
     installBlockedApiMocks();
     renderAtRoute("/heat-map");
 
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Verified spatial boundary & map layers unavailable/i)
-      ).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId("leaflet-map")).not.toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("leaflet-map")).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+    expect(screen.getByTestId("leaflet-geojson")).toBeInTheDocument();
 
-    vi.restoreAllMocks();
+    // Select a ward polygon and inspect properties without zero-imputation.
+    fireEvent.click(screen.getByTestId("ward-West_25"));
+    expect(screen.getByText("Vinayaka Layout")).toBeInTheDocument();
+    expect(screen.getByText("West")).toBeInTheDocument();
+    expect(screen.getByText(/WorldPop Exposure: Unavailable/i)).toBeInTheDocument();
+
+    // Select an unavailable analytical layer and confirm honest blocker reason.
+    fireEvent.click(screen.getByRole("button", { name: /Landsat LST/i }));
+    expect(screen.getByText(/Thermal raster not acquired\./i)).toBeInTheDocument();
+
+    // Simulate external basemap tile error: ward boundary remains active.
+    fireEvent.click(screen.getByTestId("simulate-tileerror"));
+    expect(
+      screen.getByText(/Basemap tiles failed to load; Bengaluru ward boundary vector remains active\./i)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("leaflet-geojson")).toBeInTheDocument();
+  });
+
+  it("shows explicit boundary error state when boundary API fails", async () => {
     vi.spyOn(apiClient, "get").mockImplementation(async (url: string) => {
       if (url === "/") return { data: TEST_FIXTURE_ROOT };
       if (url === "/api/health") return { data: TEST_FIXTURE_HEALTH };
-      if (url === "/api/analytics/status") {
-        return {
-          data: {
-            ...TEST_FIXTURE_BLOCKED_STATUS,
-            status: "ready",
-            ready: true,
-            blockers: [],
-            inequality_available: true,
-          },
-        };
-      }
-      return { data: TEST_FIXTURE_BLOCKED_STATUS };
+      if (url === "/api/analytics/status") return { data: TEST_FIXTURE_BLOCKED_STATUS };
+      if (url === "/api/cooling/status") return { data: TEST_FIXTURE_BLOCKED_STATUS };
+      if (url === "/api/system/status") return { data: TEST_FIXTURE_SYSTEM_STATUS };
+      if (url === "/api/geo/boundary") throw new Error("Boundary GeoJSON missing");
+      return { data: {} };
     });
 
     renderAtRoute("/heat-map");
+    await waitFor(
+      () => {
+        expect(screen.getByText(/City spatial boundary unavailable/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+  });
+
+  it("propagates global refresh to Overview and SystemStatus infrastructure checks", async () => {
+    const spy = installBlockedApiMocks();
+    renderAtRoute("/");
+
     await waitFor(() => {
-      expect(screen.getByTestId("leaflet-map")).toBeInTheDocument();
+      expect(screen.getByText("Average Satellite LST")).toBeInTheDocument();
+    });
+    const callsBefore = spy.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Refresh dashboard data/i }));
+    await waitFor(() => {
+      expect(spy.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+
+    fireEvent.click(screen.getByRole("link", { name: "System Status" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Intended WSL2 spark-py312/i)).toBeInTheDocument();
+      expect(screen.getByText(/PySpark 3.5.10 available/i)).toBeInTheDocument();
     });
   });
 
@@ -450,5 +635,180 @@ describe("Urban Heat Intelligence Phase 7 Dashboard", () => {
         })
       );
     });
+  });
+
+  it("handles Login, Registration, ProtectedRoute redirect, 403 Forbidden, and Logout without storing secrets in browser storage", async () => {
+    installBlockedApiMocks();
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url: string) => {
+      if (url === "/api/auth/login") {
+        return {
+          data: {
+            access_token: "test_access_jwt_1",
+            token_type: "bearer",
+            expires_in: 900,
+            csrf_token: "test_csrf_1",
+            user: {
+              id: "u1",
+              full_name: "Alice Standard",
+              email: "alice@example.edu",
+              role: "standard_user",
+              account_status: "active",
+              created_at: "2026-12-24T00:00:00+00:00",
+            },
+          },
+        };
+      }
+      if (url === "/api/auth/register") {
+        return {
+          data: {
+            access_token: "test_access_jwt_reg",
+            token_type: "bearer",
+            expires_in: 900,
+            csrf_token: "test_csrf_reg",
+            user: {
+              id: "u2",
+              full_name: "Bob Student",
+              email: "bob@example.edu",
+              role: "standard_user",
+              account_status: "active",
+              created_at: "2026-12-24T00:00:00+00:00",
+            },
+          },
+        };
+      }
+      if (url === "/api/auth/logout") {
+        return { data: { status: "logged_out" } };
+      }
+      throw new Error(`Unexpected POST in test: ${url}`);
+    });
+
+    // Unauthenticated visit to /profile redirects to /login
+    renderAtRoute("/profile");
+    const emailInput = await screen.findByLabelText(/Email Address/i, {}, { timeout: 5000 });
+    expect(screen.getByRole("link", { name: "Login" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Register" })).toBeInTheDocument();
+
+    fireEvent.change(emailInput, {
+      target: { value: "alice@example.edu" },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: "StrongPass#2026" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Sign In/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/User Account & Profile/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+    expect(screen.getByText("alice@example.edu")).toBeInTheDocument();
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
+    expect(screen.queryByRole("link", { name: "Admin Console" })).not.toBeInTheDocument();
+
+    // Logout clears authenticated navigation cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Logout" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("/api/auth/logout");
+      expect(screen.getByRole("link", { name: "Login" })).toBeInTheDocument();
+    });
+
+    // Navigate to Register and complete standard_user signup
+    fireEvent.click(screen.getByRole("link", { name: "Register" }));
+    const fullNameInput = await screen.findByLabelText(/Full Name/i, {}, { timeout: 5000 });
+    fireEvent.change(fullNameInput, { target: { value: "Bob Student" } });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: "bob@example.edu" },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password \(8\+ chars/i), {
+      target: { value: "StrongPass#2026" },
+    });
+    fireEvent.change(screen.getByLabelText(/Confirm Password/i), {
+      target: { value: "StrongPass#2026" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/User Account & Profile/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+    expect(screen.getByText("bob@example.edu")).toBeInTheDocument();
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
+  });
+
+  it("restores Admin session via refresh cookie and denies standard_user with 403 Forbidden on /admin", async () => {
+    installBlockedApiMocks();
+    document.cookie = "uhi_csrf_token=csrf_restore_123; path=/";
+    vi.spyOn(apiClient, "post").mockImplementation(async (url: string) => {
+      if (url === "/api/auth/refresh") {
+        return {
+          data: {
+            access_token: "restored_std_jwt",
+            token_type: "bearer",
+            expires_in: 900,
+            csrf_token: "csrf_restore_456",
+            user: {
+              id: "u1",
+              full_name: "Alice Standard",
+              email: "alice@example.edu",
+              role: "standard_user",
+              account_status: "active",
+              created_at: "2026-12-24T00:00:00+00:00",
+            },
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    renderAtRoute("/admin");
+    await waitFor(
+      () => {
+        expect(screen.getByText(/403 — Access Forbidden/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+  });
+
+  it("preserves honest Data unavailable states without zero-substitution even when user is authenticated", async () => {
+    installBlockedApiMocks();
+    document.cookie = "uhi_csrf_token=csrf_gate_check; path=/";
+    vi.spyOn(apiClient, "post").mockImplementation(async (url: string) => {
+      if (url === "/api/auth/refresh") {
+        return {
+          data: {
+            access_token: "analyst_jwt_token",
+            token_type: "bearer",
+            expires_in: 900,
+            csrf_token: "csrf_gate_check_2",
+            user: {
+              id: "u_analyst",
+              full_name: "Dr. Priya Analyst",
+              email: "priya.analyst@example.edu",
+              role: "analyst",
+              account_status: "active",
+              created_at: "2026-12-24T00:00:00+00:00",
+            },
+          },
+        };
+      }
+      return { data: {} };
+    });
+
+    renderAtRoute("/");
+    await waitFor(
+      () => {
+        expect(screen.getByText("Average Satellite LST")).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
+
+    expect(screen.getByText("Dr. Priya Analyst")).toBeInTheDocument();
+    expect(screen.getAllByText("Data unavailable").length).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText("0.00 °C")).not.toBeInTheDocument();
   });
 });

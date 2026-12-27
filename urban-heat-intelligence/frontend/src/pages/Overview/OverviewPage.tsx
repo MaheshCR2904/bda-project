@@ -1,3 +1,5 @@
+import { MapPin } from "lucide-react";
+import { Link } from "react-router-dom";
 import { fetchExposure, fetchInequality } from "../../api/analytics";
 import { fetchCoolingPriority, fetchCoolingSummary } from "../../api/cooling";
 import { fetchIngestionReport } from "../../api/ingestion";
@@ -11,71 +13,142 @@ import { useDashboard } from "../../hooks/useDashboardContext";
 import { formatInteger, formatMetric } from "../../utils/formatters";
 
 export function OverviewPage() {
-  const { city, health, analyticsStatus, coolingStatus, error: shellError } = useDashboard();
+  const {
+    city,
+    refreshTick,
+    health,
+    analyticsStatus,
+    coolingStatus,
+    systemStatus,
+    error: shellError,
+    refreshAll,
+  } = useDashboard();
 
-  const overviewQuery = useApiQuery(
+  const ingestionQuery = useApiQuery(
+    (signal) => fetchIngestionReport(city, signal),
+    [city, refreshTick]
+  );
+  const exposureQuery = useApiQuery(
+    (signal) => fetchExposure(city, signal),
+    [city, refreshTick]
+  );
+  const inequalityQuery = useApiQuery(
+    (signal) => fetchInequality(city, signal),
+    [city, refreshTick]
+  );
+  const coolingQuery = useApiQuery(
     async (signal) => {
-      const [ingestionReport, exposure, inequality, coolingSummary, coolingPriority] =
-        await Promise.all([
-          fetchIngestionReport(city, signal),
-          fetchExposure(city, signal),
-          fetchInequality(city, signal),
-          fetchCoolingSummary(city, signal),
-          fetchCoolingPriority({ city, limit: 100 }, signal),
-        ]);
-      return { ingestionReport, exposure, inequality, coolingSummary, coolingPriority };
+      const [summary, priority] = await Promise.all([
+        fetchCoolingSummary(city, signal),
+        fetchCoolingPriority({ city, limit: 100 }, signal),
+      ]);
+      return { summary, priority };
     },
-    [city]
+    [city, refreshTick]
   );
 
-  if (shellError) {
+  const refetchAllSections = () => {
+    refreshAll();
+    ingestionQuery.refetch();
+    exposureQuery.refetch();
+    inequalityQuery.refetch();
+    coolingQuery.refetch();
+  };
+
+  if (
+    shellError &&
+    !ingestionQuery.data &&
+    !exposureQuery.data &&
+    !inequalityQuery.data &&
+    !coolingQuery.data
+  ) {
     return (
       <EmptyBlockedState
         title="Backend connection unavailable"
         status="error"
         summary={shellError.message}
-        onRetry={overviewQuery.refetch}
+        onRetry={refetchAllSections}
       />
     );
   }
 
-  if (overviewQuery.loading) {
+  const allSectionsLoading =
+    ingestionQuery.loading &&
+    exposureQuery.loading &&
+    inequalityQuery.loading &&
+    coolingQuery.loading;
+
+  if (allSectionsLoading) {
     return <LoadingSkeleton cards={6} />;
   }
 
-  if (overviewQuery.error) {
-    return (
-      <EmptyBlockedState
-        title="Failed to load overview metrics"
-        status="error"
-        summary={overviewQuery.error.message}
-        onRetry={overviewQuery.refetch}
-      />
-    );
-  }
+  const expReport = exposureQuery.data?.results_available ? exposureQuery.data.report : null;
+  const hiiReport = inequalityQuery.data?.results_available ? inequalityQuery.data.report : null;
+  const cpsSummary = coolingQuery.data?.summary.results_available
+    ? coolingQuery.data.summary.summary
+    : null;
+  const cpsZones = coolingQuery.data?.priority.results_available
+    ? coolingQuery.data.priority.results
+    : [];
+  const validatedCount = ingestionQuery.data?.validation_status_counts.validated ?? null;
+  const totalRecords = ingestionQuery.data?.total_records;
 
-  const data = overviewQuery.data;
-  const expReport = data?.exposure.results_available ? data.exposure.report : null;
-  const hiiReport = data?.inequality.results_available ? data.inequality.report : null;
-  const cpsSummary = data?.coolingSummary.results_available ? data.coolingSummary.summary : null;
-  const cpsZones = data?.coolingPriority.results_available ? data.coolingPriority.results : [];
-  const validatedCount = data?.ingestionReport.validation_status_counts.validated ?? null;
-
-  const lstValue = formatMetric(expReport?.unweighted_mean_lst_c, 2, "°C");
-  const popValue = formatInteger(expReport?.total_exposed_population);
-  const hiiValue = formatMetric(hiiReport?.summary?.mean_hii_score, 3);
-  const cpsValue = cpsSummary
+  const lstValue = exposureQuery.loading
+    ? "Loading..."
+    : exposureQuery.error
+    ? "Request error"
+    : formatMetric(expReport?.unweighted_mean_lst_c, 2, "°C");
+  const popValue = exposureQuery.loading
+    ? "Loading..."
+    : exposureQuery.error
+    ? "Request error"
+    : formatInteger(expReport?.total_exposed_population);
+  const hiiValue = inequalityQuery.loading
+    ? "Loading..."
+    : inequalityQuery.error
+    ? "Request error"
+    : formatMetric(hiiReport?.summary?.mean_hii_score, 3);
+  const cpsValue = coolingQuery.loading
+    ? "Loading..."
+    : coolingQuery.error
+    ? "Request error"
+    : cpsSummary
     ? `${cpsSummary.eligible_zones_ranked} zones (max ${cpsSummary.max_cps.toFixed(1)})`
     : "Data unavailable";
-  const completenessValue =
-    hiiReport?.completeness.completeness_ratio !== undefined
-      ? formatMetric(hiiReport.completeness.completeness_ratio * 100, 1, "%")
-      : "Data unavailable";
+  const validatedValue = ingestionQuery.loading
+    ? "Loading..."
+    : ingestionQuery.error
+    ? "Request error"
+    : validatedCount !== null && totalRecords !== undefined
+    ? `${validatedCount} / ${totalRecords}`
+    : "Data unavailable";
+  const completenessValue = inequalityQuery.loading
+    ? "Loading..."
+    : hiiReport?.completeness.completeness_ratio !== undefined
+    ? formatMetric(hiiReport.completeness.completeness_ratio * 100, 1, "%")
+    : "Data unavailable";
 
   const hasAnyAnalytics = Boolean(expReport || hiiReport || cpsSummary);
+  const sectionErrors = [
+    ingestionQuery.error && `Ingestion: ${ingestionQuery.error.message}`,
+    exposureQuery.error && `Exposure: ${exposureQuery.error.message}`,
+    inequalityQuery.error && `Inequality: ${inequalityQuery.error.message}`,
+    coolingQuery.error && `Cooling Priority: ${coolingQuery.error.message}`,
+  ].filter((x): x is string => Boolean(x));
+
+  const boundaryInfo = systemStatus?.boundary;
 
   return (
     <div className="space-y-6">
+      {sectionErrors.length > 0 && (
+        <EmptyBlockedState
+          title="Some overview API sections failed or timed out"
+          status="error"
+          summary={sectionErrors.join(" | ")}
+          onRetry={refetchAllSections}
+        />
+      )}
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <KpiCard
           title="Average Satellite LST"
@@ -109,11 +182,7 @@ export function OverviewPage() {
         />
         <KpiCard
           title="Validated Datasets"
-          value={
-            validatedCount !== null && data?.ingestionReport.total_records !== undefined
-              ? `${validatedCount} / ${data.ingestionReport.total_records}`
-              : "Data unavailable"
-          }
+          value={validatedValue}
           source="Phase 2 Metadata Store"
           tooltip="Datasets confirmed as downloaded and validated with matching SHA-256 checksums."
           accent="vegetation"
@@ -127,16 +196,53 @@ export function OverviewPage() {
         />
       </div>
 
-      {!hasAnyAnalytics ? (
+      {/* Independent Boundary & Ingestion Readiness Summary */}
+      <section className="rounded-xl border border-gis-border bg-gis-panel/90 p-5 shadow-panel">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="rounded-lg border border-gis-accent/30 bg-gis-accent/10 p-2 text-gis-accent">
+              <MapPin className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-gis-text">
+                Bengaluru Spatial Boundary &amp; Dataset Availability
+              </h2>
+              <p className="mt-1 text-xs text-gis-muted">
+                {boundaryInfo?.available
+                  ? `${boundaryInfo.dataset_name ?? "Ward boundary"} active: ${boundaryInfo.feature_count} features (${boundaryInfo.crs ?? "EPSG:4326"}). Validated WorldPop & OpenStreetMap records: ${validatedCount ?? 0}.`
+                  : `City boundary readiness pending or unavailable (${city}). Validated datasets: ${validatedCount ?? 0}.`}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <StatusBadge
+              status={boundaryInfo?.available ? "available" : "unavailable"}
+              label={
+                boundaryInfo?.available
+                  ? `${boundaryInfo.feature_count} wards ready`
+                  : "Boundary pending"
+              }
+            />
+            <Link
+              to="/heat-map"
+              className="rounded-lg border border-gis-accent/50 bg-gis-accent/15 px-3 py-1.5 text-xs font-medium text-gis-accent hover:bg-gis-accent/25"
+            >
+              Open Interactive Map
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {!hasAnyAnalytics && sectionErrors.length === 0 ? (
         <EmptyBlockedState
           title="Real data unavailable — Analytical charts withheld"
           status={analyticsStatus?.status ?? "blocked"}
-          summary="Production analytics are blocked until verified city boundaries and validated Phase 2 datasets are processed. Empty states are shown instead of fabricated visualizations."
+          summary="Production thermal, exposure, HII, and CPS charts are withheld until satellite rasters (Landsat/MODIS) are acquired and Phases 4–6 complete. The validated Bengaluru ward boundary map and acquired WorldPop/OSM metadata remain accessible independently."
           blockers={coolingStatus?.blockers ?? analyticsStatus?.blockers ?? []}
           recommendations={
             coolingStatus?.recommendations ?? analyticsStatus?.recommendations ?? []
           }
-          onRetry={overviewQuery.refetch}
+          onRetry={refetchAllSections}
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

@@ -74,4 +74,11 @@ export const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+export const ROUTE_TITLES: Record<string, string> = {
+  "/login": "Account Sign In",
+  "/register": "Create Account",
+  "/profile": "User Profile & Security",
+  "/admin": "Administration & Audit Console",
+};
+
 export { BarChart3, SlidersHorizontal };

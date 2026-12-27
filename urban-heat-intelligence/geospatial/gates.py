@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -16,6 +18,212 @@ from config.loader import (
 from ingestion.base import extract_verified_bbox
 from ingestion.metadata import MetadataStore
 from ingestion.validators import compute_sha256
+
+DEFAULT_CHECKSUM_CACHE_TTL_SECONDS = 300.0
+_CACHE_LOCK = threading.Lock()
+_HASH_LOCKS: dict[str, threading.Lock] = {}
+# Keyed by (resolved_path_str, expected_sha256) -> cached validation payload.
+_CHECKSUM_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def invalidate_checksum_cache(file_path: Path | None = None) -> None:
+    """Clear cached SHA-256 verification results globally or for a single file."""
+    with _CACHE_LOCK:
+        if file_path is None:
+            _CHECKSUM_CACHE.clear()
+            return
+        resolved = str(resolve_project_path(file_path).resolve())
+        for key in [k for k in _CHECKSUM_CACHE if k[0] == resolved]:
+            _CHECKSUM_CACHE.pop(key, None)
+
+
+def _get_file_lock(resolved_path: str) -> threading.Lock:
+    with _CACHE_LOCK:
+        lock = _HASH_LOCKS.get(resolved_path)
+        if lock is None:
+            lock = threading.Lock()
+            _HASH_LOCKS[resolved_path] = lock
+        return lock
+
+
+def verify_record_checksum(
+    record: Any,
+    *,
+    force_rehash: bool = False,
+    cache_ttl_seconds: float = DEFAULT_CHECKSUM_CACHE_TTL_SECONDS,
+) -> dict[str, Any]:
+    """Verify file integrity against recorded SHA-256 using size/mtime TTL caching.
+
+    Limitation: when `force_rehash=False`, matching `(file_size, mtime_ns)` within
+    `cache_ttl_seconds` reuses the prior digest verification instead of reading
+    multi-gigabyte raw files on every request. Pass `force_rehash=True` for an
+    unconditional full-file SHA-256 recomputation.
+    """
+    local_path_raw = getattr(record, "local_file_path", None)
+    expected_sha = getattr(record, "sha256_checksum", None)
+    expected_size = getattr(record, "file_size_bytes", None)
+    if not local_path_raw:
+        return {
+            "verified": False,
+            "cache_hit": False,
+            "rehashed": False,
+            "file_size_bytes": None,
+            "expected_sha256": expected_sha,
+            "computed_sha256": None,
+            "reason": "Metadata record has no local_file_path.",
+        }
+
+    target = resolve_project_path(local_path_raw)
+    if not target.is_file():
+        return {
+            "verified": False,
+            "cache_hit": False,
+            "rehashed": False,
+            "file_size_bytes": None,
+            "expected_sha256": expected_sha,
+            "computed_sha256": None,
+            "reason": f"Local file missing: {target}",
+        }
+
+    stat = target.stat()
+    if expected_size is not None and stat.st_size != int(expected_size):
+        return {
+            "verified": False,
+            "cache_hit": False,
+            "rehashed": False,
+            "file_size_bytes": stat.st_size,
+            "expected_sha256": expected_sha,
+            "computed_sha256": None,
+            "reason": f"File size mismatch: expected {expected_size} B, found {stat.st_size} B.",
+        }
+
+    if not expected_sha:
+        return {
+            "verified": True,
+            "cache_hit": False,
+            "rehashed": False,
+            "file_size_bytes": stat.st_size,
+            "expected_sha256": None,
+            "computed_sha256": None,
+            "reason": "No recorded sha256_checksum; file existence and size verified.",
+        }
+
+    resolved_key = str(target.resolve())
+    cache_key = (resolved_key, str(expected_sha))
+    now = time.monotonic()
+
+    if not force_rehash:
+        with _CACHE_LOCK:
+            cached = _CHECKSUM_CACHE.get(cache_key)
+            if (
+                cached is not None
+                and cached["size"] == stat.st_size
+                and cached["mtime_ns"] == stat.st_mtime_ns
+                and (now - cached["checked_at"]) <= cache_ttl_seconds
+            ):
+                return {
+                    "verified": bool(cached["verified"]),
+                    "cache_hit": True,
+                    "rehashed": False,
+                    "file_size_bytes": stat.st_size,
+                    "expected_sha256": expected_sha,
+                    "computed_sha256": cached["computed_sha256"],
+                    "reason": cached["reason"],
+                }
+
+    file_lock = _get_file_lock(resolved_key)
+    with file_lock:
+        now = time.monotonic()
+        if not force_rehash:
+            with _CACHE_LOCK:
+                cached = _CHECKSUM_CACHE.get(cache_key)
+                if (
+                    cached is not None
+                    and cached["size"] == stat.st_size
+                    and cached["mtime_ns"] == stat.st_mtime_ns
+                    and (now - cached["checked_at"]) <= cache_ttl_seconds
+                ):
+                    return {
+                        "verified": bool(cached["verified"]),
+                        "cache_hit": True,
+                        "rehashed": False,
+                        "file_size_bytes": stat.st_size,
+                        "expected_sha256": expected_sha,
+                        "computed_sha256": cached["computed_sha256"],
+                        "reason": cached["reason"],
+                    }
+
+        computed = compute_sha256(target)
+        verified = computed == expected_sha
+        reason = None if verified else "SHA-256 digest mismatch against metadata record."
+        with _CACHE_LOCK:
+            _CHECKSUM_CACHE[cache_key] = {
+                "size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "checked_at": time.monotonic(),
+                "verified": verified,
+                "computed_sha256": computed,
+                "reason": reason,
+            }
+        return {
+            "verified": verified,
+            "cache_hit": False,
+            "rehashed": True,
+            "file_size_bytes": stat.st_size,
+            "expected_sha256": expected_sha,
+            "computed_sha256": computed,
+            "reason": reason,
+        }
+
+
+def verify_dataset_integrity(
+    city_id: str | None = None,
+    metadata_store: MetadataStore | None = None,
+    force_rehash: bool = True,
+) -> dict[str, Any]:
+    """Explicitly run integrity checks over recorded datasets for a city."""
+    ingestion_cfg = get_ingestion_settings()
+    city_cfg = get_city_config(city_id=city_id)
+    resolved_city = str(city_cfg.get("id", city_id or "unknown")).lower()
+    store = metadata_store or MetadataStore(
+        resolve_project_path(ingestion_cfg.get("metadata_dir", "data/raw/metadata"))
+    )
+    records = store.list_all(city=resolved_city)
+    results: list[dict[str, Any]] = []
+    all_valid = True
+    for rec in records:
+        if rec.validation_status != "validated" or rec.download_status not in {"downloaded", "skipped"}:
+            results.append(
+                {
+                    "dataset_name": rec.dataset_name,
+                    "dataset_source": rec.dataset_source,
+                    "validation_status": rec.validation_status,
+                    "verified": False,
+                    "cache_hit": False,
+                    "rehashed": False,
+                    "reason": f"Dataset not in validated state (dl={rec.download_status}, val={rec.validation_status}).",
+                }
+            )
+            all_valid = False
+            continue
+        check = verify_record_checksum(rec, force_rehash=force_rehash)
+        if not check["verified"]:
+            all_valid = False
+        results.append(
+            {
+                "dataset_name": rec.dataset_name,
+                "dataset_source": rec.dataset_source,
+                "validation_status": rec.validation_status,
+                **check,
+            }
+        )
+    return {
+        "city": resolved_city,
+        "force_rehash": force_rehash,
+        "total_datasets": len(results),
+        "all_verified": all_valid and len(results) > 0,
+        "datasets": results,
+    }
 
 
 class GeospatialDependencyError(RuntimeError):
@@ -70,11 +278,17 @@ def check_real_data_activation(
     metadata_store: MetadataStore | None = None,
     city_config: dict[str, Any] | None = None,
     require_geospatial_libs: bool = True,
+    verify_checksums: bool = True,
+    force_rehash: bool = False,
 ) -> ActivationGateResult:
     """Verify all preconditions before executing real environmental analysis.
 
     Returns `status="blocked"` or `"unavailable"` whenever verified city
     boundaries, validated Phase 2 datasets, or required libraries are missing.
+    When `verify_checksums=True`, SHA-256 verification uses the size/mtime TTL
+    cache unless `force_rehash=True`; dashboard read endpoints can pass
+    `verify_checksums=False` to check validated metadata and file sizes cleanly
+    without reading multi-gigabyte raw files on every HTTP request.
     """
     analytics_cfg = get_analytics_settings()
     ingestion_cfg = get_ingestion_settings()
@@ -129,19 +343,41 @@ def check_real_data_activation(
 
             checksum_ok = False
             for rec in src_records:
-                if rec.sha256_checksum and rec.local_file_path:
-                    if compute_sha256(resolve_project_path(rec.local_file_path)) == rec.sha256_checksum:
+                if verify_checksums:
+                    check = verify_record_checksum(rec, force_rehash=force_rehash)
+                    if check["verified"]:
                         checksum_ok = True
                         break
                 elif rec.local_file_path:
-                    checksum_ok = True
-                    break
+                    target = resolve_project_path(rec.local_file_path)
+                    if target.is_file():
+                        st = target.stat()
+                        size_matches = (
+                            rec.file_size_bytes is None or st.st_size == int(rec.file_size_bytes)
+                        )
+                        # Respect any previously recorded checksum failure in cache cleanly.
+                        cached_failed = False
+                        if rec.sha256_checksum:
+                            with _CACHE_LOCK:
+                                cached = _CHECKSUM_CACHE.get(
+                                    (str(target.resolve()), str(rec.sha256_checksum))
+                                )
+                                if (
+                                    cached is not None
+                                    and cached["size"] == st.st_size
+                                    and cached["mtime_ns"] == st.st_mtime_ns
+                                    and not cached["verified"]
+                                ):
+                                    cached_failed = True
+                        if size_matches and not cached_failed:
+                            checksum_ok = True
+                            break
 
             if checksum_ok:
                 validated_sources.append(src)
             else:
                 blockers.append(
-                    f"Validated dataset for '{src}' failed SHA-256 integrity re-verification."
+                    f"Validated dataset for '{src}' failed integrity verification."
                 )
 
     libs_ok = are_core_geospatial_libs_available(deps)

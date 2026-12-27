@@ -7,7 +7,7 @@ import { useDashboard } from "../../hooks/useDashboardContext";
 import { formatBytes, formatUtcTimestamp } from "../../utils/formatters";
 
 export function DataSourcesPage() {
-  const { city } = useDashboard();
+  const { city, refreshTick } = useDashboard();
   const query = useApiQuery(
     async (signal) => {
       const [sources, datasets, report] = await Promise.all([
@@ -17,7 +17,7 @@ export function DataSourcesPage() {
       ]);
       return { sources, datasets, report };
     },
-    [city]
+    [city, refreshTick]
   );
 
   if (query.loading) return <LoadingSkeleton cards={5} />;

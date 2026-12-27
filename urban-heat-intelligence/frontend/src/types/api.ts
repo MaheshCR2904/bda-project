@@ -12,6 +12,8 @@ export interface HealthResponse {
   project: string;
   environment: string;
   python_version: string;
+  python_executable?: string;
+  is_wsl?: boolean;
   configuration_status: string;
   default_city: string;
   config_files_present: {
@@ -19,6 +21,192 @@ export interface HealthResponse {
     cities: boolean;
   };
   timestamp_utc: string;
+}
+
+export interface GeoBoundaryFeatureCollection {
+  type: "FeatureCollection";
+  features: Array<{
+    type: "Feature";
+    properties: Record<string, unknown>;
+    geometry: Record<string, unknown>;
+  }>;
+}
+
+export interface GeoBoundaryResponse {
+  city: string;
+  boundary_id: string;
+  dataset_name: string;
+  geometry_type: string;
+  crs: string;
+  analysis_crs: string;
+  feature_count: number;
+  ward_id_field: string;
+  bounding_box: {
+    min_lon?: number | null;
+    min_lat?: number | null;
+    max_lon?: number | null;
+    max_lat?: number | null;
+    status?: string;
+  };
+  centroid: {
+    lat?: number | null;
+    lon?: number | null;
+    status?: string;
+  };
+  validation_status: string;
+  provenance: Record<string, unknown>;
+  limitations: string[];
+  geojson: GeoBoundaryFeatureCollection;
+  cache_hit?: boolean;
+}
+
+export interface LayerAvailabilityItem {
+  layer_id: string;
+  label: string;
+  resolution: string;
+  domain: string;
+  status: "available" | "partial" | "processing" | "unavailable" | "blocked" | "failed";
+  blocker_category: "none" | "data" | "credentials" | "processing" | "configuration" | "dependency";
+  reason: string;
+  required_action: string;
+}
+
+export interface SystemStatusResponse {
+  city: string;
+  backend: {
+    status: string;
+    environment: string;
+    python_executable: string;
+    python_version: string;
+    platform_system: string;
+    platform_release: string;
+    is_wsl: boolean;
+    expected_wsl_venv: string;
+    runtime_matches_intended_wsl: boolean;
+  };
+  geospatial: {
+    core_libs_ready: boolean;
+    dependencies: Record<string, boolean>;
+  };
+  infrastructure: {
+    hdfs: {
+      status: string;
+      namenode_reachable: boolean;
+      hdfs_cli_found: boolean;
+      default_fs: string;
+      message: string;
+    };
+    spark: {
+      status: string;
+      pyspark_available: boolean;
+      pyspark_version: string | null;
+      spark_home: string | null;
+      master: string;
+      expected_wsl_venv: string;
+      message: string;
+    };
+    mongodb?: {
+      configured: boolean;
+      status: string;
+      database_name?: string | null;
+      error_category?: string | null;
+      indexes_ready?: boolean;
+      audit_retention_days?: number;
+      audit_auto_expire_enabled?: boolean;
+      message: string;
+    };
+  };
+  boundary: {
+    available: boolean;
+    status: string;
+    city: string;
+    boundary_id?: string;
+    dataset_name?: string;
+    geometry_type?: string;
+    crs: string | null;
+    analysis_crs?: string;
+    feature_count: number;
+    ward_id_field?: string;
+    validation_status?: string;
+    limitations: string[];
+    error?: string;
+  };
+  dataset_registry: {
+    total_records: number;
+    download_status_counts: Record<string, number>;
+    validation_status_counts: Record<string, number>;
+    validated_sources: string[];
+    sources: IngestionSourceInfo[];
+  };
+  layer_availability: LayerAvailabilityItem[];
+}
+
+export interface IntegrityVerifyResponse {
+  city: string;
+  force_rehash: boolean;
+  total_datasets: number;
+  all_verified: boolean;
+  datasets: Array<{
+    dataset_name: string;
+    dataset_source: string;
+    validation_status: string;
+    verified: boolean;
+    cache_hit: boolean;
+    rehashed: boolean;
+    file_size_bytes?: number | null;
+    expected_sha256?: string | null;
+    computed_sha256?: string | null;
+    reason?: string | null;
+  }>;
+}
+
+export type UserRole = "standard_user" | "analyst" | "admin";
+
+export interface UserProfile {
+  id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  account_status: "active" | "deactivated";
+  organization?: string | null;
+  job_title?: string | null;
+  dashboard_preferences?: Record<string, unknown>;
+  created_at: string | null;
+  updated_at?: string | null;
+  last_login_at?: string | null;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  csrf_token?: string;
+  user: UserProfile;
+}
+
+export interface AdminUsersResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  users: UserProfile[];
+}
+
+export interface AuditLogEvent {
+  id: string;
+  action: string;
+  user_id: string | null;
+  actor_role?: string | null;
+  success: boolean;
+  details: Record<string, unknown>;
+  ip_address?: string | null;
+  timestamp: string | null;
+}
+
+export interface AuditLogsResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  events: AuditLogEvent[];
 }
 
 export interface IngestionSourceInfo {

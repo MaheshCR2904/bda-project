@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import platform
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from analytics.phase5_pipeline import load_persisted_phase5_results
 from analytics.phase6_pipeline import load_persisted_cooling_priority_results
+from backend.app.auth.routes import admin_router, analyst_router, auth_router
+from backend.app.auth.security import AuthTokenService
+from backend.app.db.mongo import MongoManager
+from backend.app.geo_boundary import (
+    BoundaryLoadError,
+    load_city_boundary,
+)
+from backend.app.system_diagnostics import _is_wsl_environment, collect_system_status
 from config.loader import (
     DEFAULT_CITIES_PATH,
     DEFAULT_SETTINGS_PATH,
@@ -22,7 +32,7 @@ from config.loader import (
     resolve_project_path,
 )
 from config.logging_config import setup_logging
-from geospatial.gates import check_real_data_activation
+from geospatial.gates import check_real_data_activation, verify_dataset_integrity
 from ingestion.manager import IngestionManager
 from ingestion.reporting import build_ingestion_report
 
@@ -53,7 +63,11 @@ def _load_runtime_config() -> tuple[dict[str, Any], str]:
         return fallback_settings, f"error: {exc}"
 
 
-def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
+def create_app(
+    custom_settings: dict[str, Any] | None = None,
+    mongo_manager: MongoManager | None = None,
+    token_service: AuthTokenService | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     if custom_settings is not None:
         settings = custom_settings
@@ -73,6 +87,12 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
             "Wildcard CORS origin '*' is forbidden in production."
         )
 
+    db_manager = mongo_manager or MongoManager(mongodb_settings=settings.get("mongodb", {}))
+    jwt_service = token_service or AuthTokenService(
+        auth_settings=settings.get("auth", {}),
+        environment=environment,
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         logger.info(
@@ -84,7 +104,11 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
         )
         if config_status != "loaded":
             logger.error("Configuration load issue detected: %s", config_status)
+        if db_manager.is_configured and not db_manager.is_connected:
+            await db_manager.connect()
         yield
+        if mongo_manager is None:
+            await db_manager.close()
         logger.info("Shutting down FastAPI backend.")
 
     application = FastAPI(
@@ -100,14 +124,21 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
         ),
         lifespan=lifespan,
     )
+    application.state.mongo_manager = db_manager
+    application.state.token_service = jwt_service
 
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
-        allow_credentials=False,
-        allow_methods=["GET", "OPTIONS"],
-        allow_headers=["Accept", "Content-Type"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Accept", "Authorization", "Content-Type", "X-CSRF-Token"],
     )
+    application.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    application.include_router(auth_router)
+    application.include_router(admin_router)
+    application.include_router(analyst_router)
 
     @application.get("/", tags=["General"])
     def read_root() -> dict[str, Any]:
@@ -137,6 +168,8 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
             ),
             "environment": environment,
             "python_version": platform.python_version(),
+            "python_executable": sys.executable,
+            "is_wsl": _is_wsl_environment(),
             "configuration_status": config_status,
             "default_city": app_cfg.get("default_city", "bengaluru"),
             "config_files_present": {
@@ -145,6 +178,50 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
             },
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         }
+
+    @application.get("/api/geo/boundary", tags=["Geospatial"])
+    def get_city_boundary(
+        city: str | None = Query(default=None, description="City ID (defaults to configured city).")
+    ) -> dict[str, Any]:
+        """Return the validated city boundary GeoJSON (EPSG:4326) with provenance & caveats."""
+        target_city = (city or str(app_cfg.get("default_city", "bengaluru"))).strip().lower()
+        try:
+            return load_city_boundary(city_id=target_city)
+        except BoundaryLoadError as exc:
+            logger.warning("Boundary request blocked for '%s': %s", target_city, exc)
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @application.get("/api/system/status", tags=["System"])
+    async def get_system_status(
+        city: str | None = Query(default=None, description="Optional city ID."),
+        refresh: bool = Query(default=False, description="Force refresh of HDFS/Spark/MongoDB checks."),
+    ) -> dict[str, Any]:
+        """Return runtime interpreter, geospatial deps, HDFS, Spark, MongoDB, boundary, and layer readiness."""
+        target_city = (city or str(app_cfg.get("default_city", "bengaluru"))).strip().lower()
+        try:
+            get_city_config(city_id=target_city)
+        except ConfigurationError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if refresh and db_manager.is_configured:
+            await db_manager.ping()
+        processed_rel = settings.get("paths", {}).get("processed_dir", "data/processed")
+        persisted_p5 = load_persisted_phase5_results(
+            city_id=target_city,
+            processed_dir=resolve_project_path(processed_rel),
+        )
+        persisted_p6 = load_persisted_cooling_priority_results(
+            city_id=target_city,
+            processed_dir=resolve_project_path(processed_rel),
+        )
+        return collect_system_status(
+            city_id=target_city,
+            settings=settings,
+            environment=environment,
+            phase5_persisted=persisted_p5,
+            phase6_persisted=persisted_p6,
+            force_refresh=refresh,
+            mongodb_status=db_manager.status_summary(),
+        )
 
     @application.get("/api/ingestion/sources", tags=["Ingestion"])
     def list_ingestion_sources(
@@ -185,6 +262,27 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
         records = manager.metadata_store.list_all(city=city)
         return build_ingestion_report(records=records, city_filter=city)
 
+    @application.get("/api/ingestion/verify", tags=["Ingestion"])
+    def verify_ingested_datasets(
+        city: str | None = Query(default=None, description="Optional city ID."),
+        force_rehash: bool = Query(
+            default=True,
+            description="Force full SHA-256 recomputation rather than reusing size/mtime cache.",
+        ),
+    ) -> dict[str, Any]:
+        """Explicitly run dataset file integrity & SHA-256 verification."""
+        target_city = (city or str(app_cfg.get("default_city", "bengaluru"))).strip().lower()
+        try:
+            get_city_config(city_id=target_city)
+        except ConfigurationError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        manager = IngestionManager(settings=settings, logger=logger)
+        return verify_dataset_integrity(
+            city_id=target_city,
+            metadata_store=manager.metadata_store,
+            force_rehash=force_rehash,
+        )
+
     def _resolve_analytics_context(city: str | None) -> tuple[str, Any, dict[str, Any]]:
         target_city = (city or str(app_cfg.get("default_city", "bengaluru"))).strip().lower()
         try:
@@ -193,12 +291,15 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         manager = IngestionManager(settings=settings, logger=logger)
+        # Dashboard read endpoints inspect metadata & file stat cleanly instead of
+        # re-hashing ~2.1 GB raw files on every HTTP request.
         gate = check_real_data_activation(
             city_id=target_city,
             required_sources=("landsat", "modis", "worldpop", "openstreetmap"),
             metadata_store=manager.metadata_store,
             city_config=city_cfg,
             require_geospatial_libs=True,
+            verify_checksums=False,
         )
         processed_rel = settings.get("paths", {}).get("processed_dir", "data/processed")
         persisted = load_persisted_phase5_results(
@@ -361,6 +462,7 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
     def get_cooling_priority(
         city: str | None = Query(default=None, description="Optional city ID."),
         category: str | None = Query(default=None, description="Optional priority category filter."),
+        zone_id: str | None = Query(default=None, description="Optional zone identifier substring filter."),
         limit: int = Query(default=100, ge=1, le=1000, description="Maximum zones returned."),
         offset: int = Query(default=0, ge=0, description="Pagination offset."),
     ) -> dict[str, Any]:
@@ -383,6 +485,11 @@ def create_app(custom_settings: dict[str, Any] | None = None) -> FastAPI:
                 z
                 for z in zones
                 if str(z.get("priority_category", "")).lower() == category.strip().lower()
+            ]
+        if zone_id and zone_id.strip():
+            needle = zone_id.strip().lower()
+            zones = [
+                z for z in zones if needle in str(z.get("zone_id", "")).lower()
             ]
         sliced = zones[offset : offset + limit]
         return {

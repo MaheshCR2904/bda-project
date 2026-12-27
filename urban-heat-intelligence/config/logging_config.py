@@ -10,9 +10,10 @@ from pathlib import Path
 from config.loader import ConfigurationError, get_settings, resolve_project_path
 
 _SENSITIVE_PATTERN = re.compile(
-    r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization)\b\s*([=:]\s*)(\S+)"
+    r"(?i)\b(password|passwd|pwd|password_hash|token|refresh_token|secret|api[_-]?key|authorization|mongodb_uri|cookie)\b\s*([=:]\s*)(\S+)"
 )
 _BEARER_PATTERN = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9\-._~+/]+=*")
+_MONGO_URI_PATTERN = re.compile(r"mongodb(\+srv)?://[^\s\"']+")
 
 
 class SensitiveDataFilter(logging.Filter):
@@ -22,6 +23,7 @@ class SensitiveDataFilter(logging.Filter):
         message = record.getMessage()
         sanitized = _SENSITIVE_PATTERN.sub(r"\1\2[REDACTED]", message)
         sanitized = _BEARER_PATTERN.sub(r"\1 [REDACTED]", sanitized)
+        sanitized = _MONGO_URI_PATTERN.sub("mongodb://[REDACTED]", sanitized)
         if sanitized != message:
             record.msg = sanitized
             record.args = ()

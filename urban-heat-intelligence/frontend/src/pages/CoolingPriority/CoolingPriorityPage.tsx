@@ -34,7 +34,7 @@ const INTERVENTION_TYPES = [
 ];
 
 export function CoolingPriorityPage() {
-  const { city } = useDashboard();
+  const { city, refreshTick } = useDashboard();
   const [category, setCategory] = useState("");
   const [zoneSearch, setZoneSearch] = useState("");
   const [interventionType, setInterventionType] = useState("");
@@ -50,7 +50,13 @@ export function CoolingPriorityPage() {
       const [summary, priority, recs] = await Promise.all([
         fetchCoolingSummary(city, signal),
         fetchCoolingPriority(
-          { city, category: category || undefined, limit, offset },
+          {
+            city,
+            category: category || undefined,
+            zone_id: zoneSearch.trim() || undefined,
+            limit,
+            offset,
+          },
           signal
         ),
         fetchCoolingRecommendations(
@@ -65,7 +71,7 @@ export function CoolingPriorityPage() {
       ]);
       return { summary, priority, recs };
     },
-    [city, category, offset, zoneSearch, interventionType]
+    [city, refreshTick, category, offset, zoneSearch, interventionType]
   );
 
   const handleInspectZone = async (zoneId: string) => {

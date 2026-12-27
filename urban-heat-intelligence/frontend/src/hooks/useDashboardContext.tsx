@@ -1,13 +1,14 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { fetchAnalyticsStatus } from "../api/analytics";
 import { fetchCoolingStatus } from "../api/cooling";
-import { fetchHealth, fetchRoot } from "../api/health";
+import { fetchHealth, fetchRoot, fetchSystemStatus } from "../api/health";
 import type { ApiErrorInfo } from "../api/client";
 import type {
   AnalyticsStatusResponse,
   CoolingStatusResponse,
   HealthResponse,
   RootResponse,
+  SystemStatusResponse,
 } from "../types/api";
 import { useApiQuery } from "./useApiQuery";
 
@@ -15,11 +16,15 @@ interface DashboardContextValue {
   city: string;
   setCity: (cityId: string) => void;
   availableCities: { id: string; label: string }[];
+  refreshTick: number;
   refreshAll: () => void;
   root: RootResponse | null;
   health: HealthResponse | null;
   analyticsStatus: AnalyticsStatusResponse | null;
   coolingStatus: CoolingStatusResponse | null;
+  systemStatus: SystemStatusResponse | null;
+  systemStatusLoading: boolean;
+  systemStatusError: ApiErrorInfo | null;
   loading: boolean;
   error: ApiErrorInfo | null;
   lastUpdatedUtc: string | null;
@@ -54,6 +59,11 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     [city, refreshTick]
   );
 
+  const systemQuery = useApiQuery(
+    (signal) => fetchSystemStatus(city, refreshTick > 0, signal),
+    [city, refreshTick]
+  );
+
   const defaultCity = healthQuery.data?.health.default_city || "bengaluru";
   const availableCities = [
     {
@@ -66,11 +76,15 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     city,
     setCity,
     availableCities,
+    refreshTick,
     refreshAll,
     root: healthQuery.data?.root ?? null,
     health: healthQuery.data?.health ?? null,
     analyticsStatus: gateQuery.data?.analyticsStatus ?? null,
     coolingStatus: gateQuery.data?.coolingStatus ?? null,
+    systemStatus: systemQuery.data ?? null,
+    systemStatusLoading: systemQuery.loading,
+    systemStatusError: systemQuery.error,
     loading: healthQuery.loading || gateQuery.loading,
     error: healthQuery.error || gateQuery.error,
     lastUpdatedUtc:

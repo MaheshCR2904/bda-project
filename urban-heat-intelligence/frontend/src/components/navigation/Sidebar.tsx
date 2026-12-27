@@ -1,5 +1,6 @@
-import { ChevronLeft, ChevronRight, Globe2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Globe2, LogIn, LogOut, Shield, UserCheck, UserPlus, X } from "lucide-react";
 import { NavLink } from "react-router-dom";
+import { useAuth } from "../../hooks/useAuth";
 import { NAV_ITEMS } from "../../routes/navigation";
 
 interface SidebarProps {
@@ -15,6 +16,8 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const { user, isAuthenticated, logout } = useAuth();
+
   const renderNavLinks = (isMobile: boolean) => (
     <nav className="flex-1 space-y-1 overflow-y-auto px-2.5 py-4" aria-label="Primary">
       {NAV_ITEMS.map((item) => {
@@ -39,6 +42,90 @@ export function Sidebar({
           </NavLink>
         );
       })}
+
+      <div className="my-2 border-t border-gis-border pt-2">
+        {isAuthenticated && user ? (
+          <>
+            <NavLink
+              to="/profile"
+              onClick={isMobile ? onCloseMobile : undefined}
+              className={({ isActive }) =>
+                `flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  isActive
+                    ? "border border-gis-accent/40 bg-gis-accent/15 text-gis-accent"
+                    : "border border-transparent text-gis-muted hover:bg-gis-elevated/70 hover:text-gis-text"
+                }`
+              }
+              title={collapsed && !isMobile ? "Profile" : undefined}
+            >
+              <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {(!collapsed || isMobile) && <span className="truncate">Profile</span>}
+            </NavLink>
+            {user.role === "admin" && (
+              <NavLink
+                to="/admin"
+                onClick={isMobile ? onCloseMobile : undefined}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                    isActive
+                      ? "border border-gis-accent/40 bg-gis-accent/15 text-gis-accent"
+                      : "border border-transparent text-gis-muted hover:bg-gis-elevated/70 hover:text-gis-text"
+                  }`
+                }
+                title={collapsed && !isMobile ? "Admin Console" : undefined}
+              >
+                <Shield className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {(!collapsed || isMobile) && <span className="truncate">Admin Console</span>}
+              </NavLink>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                if (isMobile) onCloseMobile();
+              }}
+              className="flex w-full items-center gap-3 rounded-lg border border-transparent px-3 py-2 text-left text-xs font-medium text-gis-muted transition hover:bg-gis-elevated/70 hover:text-rose-300"
+              title={collapsed && !isMobile ? "Logout" : undefined}
+            >
+              <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {(!collapsed || isMobile) && <span className="truncate">Logout</span>}
+            </button>
+          </>
+        ) : (
+          <>
+            <NavLink
+              to="/login"
+              onClick={isMobile ? onCloseMobile : undefined}
+              className={({ isActive }) =>
+                `flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  isActive
+                    ? "border border-gis-accent/40 bg-gis-accent/15 text-gis-accent"
+                    : "border border-transparent text-gis-muted hover:bg-gis-elevated/70 hover:text-gis-text"
+                }`
+              }
+              title={collapsed && !isMobile ? "Login" : undefined}
+            >
+              <LogIn className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {(!collapsed || isMobile) && <span className="truncate">Login</span>}
+            </NavLink>
+            <NavLink
+              to="/register"
+              onClick={isMobile ? onCloseMobile : undefined}
+              className={({ isActive }) =>
+                `flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  isActive
+                    ? "border border-gis-accent/40 bg-gis-accent/15 text-gis-accent"
+                    : "border border-transparent text-gis-muted hover:bg-gis-elevated/70 hover:text-gis-text"
+                }`
+              }
+              title={collapsed && !isMobile ? "Register" : undefined}
+            >
+              <UserPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {(!collapsed || isMobile) && <span className="truncate">Register</span>}
+            </NavLink>
+          </>
+        )}
+      </div>
     </nav>
   );
 

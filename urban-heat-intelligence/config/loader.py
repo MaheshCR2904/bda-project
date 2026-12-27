@@ -89,6 +89,18 @@ def _apply_env_overrides(settings: dict[str, Any]) -> dict[str, Any]:
         ("BACKEND_HOST", ("backend", "host"), str),
         ("BACKEND_PORT", ("backend", "port"), int),
         ("CORS_ORIGINS", ("backend", "cors_origins"), _parse_cors_origins),
+        ("MONGODB_DB_NAME", ("mongodb", "database_name"), str),
+        ("MONGODB_TIMEOUT_MS", ("mongodb", "server_selection_timeout_ms"), int),
+        ("JWT_ISSUER", ("auth", "issuer"), str),
+        ("JWT_AUDIENCE", ("auth", "audience"), str),
+        ("ACCESS_TOKEN_EXPIRE_MINUTES", ("auth", "access_token_expire_minutes"), int),
+        ("REFRESH_TOKEN_EXPIRE_DAYS", ("auth", "refresh_token_expire_days"), int),
+        ("COOKIE_SAMESITE", ("auth", "cookie_samesite"), lambda v: v.strip().lower()),
+        (
+            "COOKIE_SECURE",
+            ("auth", "cookie_secure"),
+            lambda v: v.strip().lower() in {"1", "true", "yes", "on"},
+        ),
         ("HDFS_NAMENODE_HOST", ("hdfs", "namenode_host"), str),
         ("HDFS_NAMENODE_PORT", ("hdfs", "namenode_port"), int),
         ("HDFS_DEFAULT_FS", ("hdfs", "default_fs"), str),
@@ -253,6 +265,24 @@ def get_inequality_settings(
     """Return the Heat Inequality Index configuration subsection."""
     analytics_cfg = get_analytics_settings(settings_path=settings_path, env_file=env_file)
     return copy.deepcopy(analytics_cfg.get("heat_inequality_index", {}))
+
+
+def get_mongodb_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return MongoDB operational configuration (without embedding credentials)."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings.get("mongodb", {}))
+
+
+def get_auth_settings(
+    settings_path: Path | None = None,
+    env_file: Path | None = None,
+) -> dict[str, Any]:
+    """Return authentication and JWT configuration (without embedding JWT_SECRET_KEY)."""
+    settings = get_settings(settings_path=settings_path, env_file=env_file)
+    return copy.deepcopy(settings.get("auth", {}))
 
 
 def get_cooling_priority_settings(

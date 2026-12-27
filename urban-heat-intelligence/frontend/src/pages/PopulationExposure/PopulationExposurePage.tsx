@@ -8,8 +8,8 @@ import { useDashboard } from "../../hooks/useDashboardContext";
 import { formatInteger, formatMetric } from "../../utils/formatters";
 
 export function PopulationExposurePage() {
-  const { city } = useDashboard();
-  const query = useApiQuery((signal) => fetchExposure(city, signal), [city]);
+  const { city, refreshTick } = useDashboard();
+  const query = useApiQuery((signal) => fetchExposure(city, signal), [city, refreshTick]);
 
   if (query.loading) return <LoadingSkeleton cards={4} />;
   if (query.error) {

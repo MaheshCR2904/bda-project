@@ -9,7 +9,7 @@ import { useApiQuery } from "../../hooks/useApiQuery";
 import { useDashboard } from "../../hooks/useDashboardContext";
 
 export function TemporalAnalysisPage() {
-  const { city } = useDashboard();
+  const { city, refreshTick } = useDashboard();
   const [startDate, setStartDate] = useState("2020-03-01");
   const [endDate, setEndDate] = useState("2020-03-31");
   const [compareYear, setCompareYear] = useState("2020");
@@ -22,7 +22,7 @@ export function TemporalAnalysisPage() {
       ]);
       return { datasets, exposure };
     },
-    [city]
+    [city, refreshTick]
   );
 
   if (query.loading) return <LoadingSkeleton cards={3} />;

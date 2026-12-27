@@ -158,31 +158,49 @@ python scripts/environment_check.py
 - Reports `PASS`, `WARNING`, or `FAIL` for Python, Java, `JAVA_HOME`, `HADOOP_HOME`, `SPARK_HOME`, Hadoop CLI/version, HDFS CLI/connectivity, Spark, and PySpark.
 - Run inside Ubuntu WSL2 as well (`python3 scripts/environment_check.py`) to inspect the WSL2 Hadoop/HDFS stack directly.
 
-## 10. Backend Startup Instructions
+## 10. Backend Startup Instructions (Intended WSL2 Python 3.12 Runtime)
 
-Start the FastAPI backend from `urban-heat-intelligence/`:
+Start the FastAPI backend inside Ubuntu WSL2 using `/home/mahi/.venvs/spark-py312` so geospatial (`shapely`, `pyproj`, `geopandas`, `rasterio`) and `pyspark` packages are active:
 
-```powershell
+```bash
+source /home/mahi/.venvs/spark-py312/bin/activate
+cd "/mnt/d/SEM3/bda project/urban-heat-intelligence"
+python -c "import sys; print(sys.executable, sys.version)"
 python run.py
 ```
 
-Or directly via Uvicorn:
+Or run:
 
-```powershell
-uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```bash
+bash scripts/start_backend_wsl.sh
 ```
 
-Interactive OpenAPI documentation is available at `http://127.0.0.1:8000/docs`.
+Health check URL: `http://127.0.0.1:8000/api/health`
+Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
+
+**Troubleshooting:**
+- If System Status reports missing geospatial packages (`shapely`, `pyproj`, `geopandas`, `rasterio`), confirm you did not launch `python run.py` from Windows Python `3.14`; stop any Windows server holding port `8000` and start via `scripts/start_backend_wsl.sh`.
+- If `scripts/start_backend_wsl.sh` reports HDFS unavailable, start Hadoop daemons in WSL2 with `start-dfs.sh && hdfs dfsadmin -safemode wait`.
 
 ## 11. API Endpoint Documentation
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | Returns project name, version, phase, default city, and welcome message. |
-| `GET` | `/api/health` | Returns service status, Python version, configuration status, active environment, and UTC timestamp. |
+| `GET` | `/api/health` | Returns service status, Python version/executable, WSL flag, configuration status, active environment, and UTC timestamp. |
+| `GET` | `/api/geo/boundary` | Validated city ward boundary GeoJSON (`EPSG:4326`), feature count, provenance, and authority/licence caveat. |
+| `GET` | `/api/system/status` | Bounded backend runtime, geospatial dependencies, HDFS/Spark/MongoDB probes, boundary summary, and standardized layer availability. |
+| `POST` | `/api/auth/register` | Public user registration (Argon2id password hash, assigns `standard_user`). |
+| `POST` | `/api/auth/login` | Credential verification issuing access JWT + HttpOnly refresh cookie. |
+| `POST` | `/api/auth/refresh` | CSRF-protected refresh token rotation with reuse detection. |
+| `POST` | `/api/auth/logout` | Session family revocation and cookie clearing. |
+| `GET`/`PATCH` | `/api/auth/me` | View profile and update permitted profile attributes (read-only email/role). |
+| `POST` | `/api/auth/change-password` | Change password cleanly and revoke active refresh sessions. |
+| `GET`/`PATCH` | `/api/admin/*` | Admin-only user management (`users`, `role`, `status`) and `audit-logs` inspection. |
 | `GET` | `/api/ingestion/sources` | Read-only list of configured ingestion sources, product info, and readiness/blockers (no secrets exposed). |
 | `GET` | `/api/ingestion/datasets` | Read-only list of recorded dataset metadata entries (supports `?source=` and `?city=` filters). |
 | `GET` | `/api/ingestion/report` | Read-only aggregated ingestion status summary (`downloaded`, `validated`, `failed`, `skipped`, `unavailable`). |
+| `GET` | `/api/ingestion/verify` | Explicit dataset SHA-256 verification (`?force_rehash=true`) separate from fast dashboard reads. |
 | `GET` | `/api/analytics/status` | Real-data activation gate status, blockers, and Phase 5 output availability. |
 | `GET` | `/api/analytics/exposure` | Persisted real population heat exposure report, or explicit `blocked`/`unavailable` payload without fabricated values. |
 | `GET` | `/api/analytics/inequality` | Persisted real Heat Inequality Index (HII v1.0) report, methodology, and exclusions, or explicit `blocked`/`unavailable` payload. |
@@ -251,12 +269,14 @@ See [analytics/README.md](analytics/README.md) for the HII v1.0 and CPS v1.0 for
 
 See [frontend/README.md](frontend/README.md) for component architecture, Axios integration, Leaflet/Plotly rules, and honest empty/blocked-state behaviour.
 
-```powershell
-# Start FastAPI backend (Terminal 1)
-python run.py
+```bash
+# Terminal 1 (WSL2 Ubuntu — FastAPI backend with geospatial & Spark support)
+bash scripts/start_backend_wsl.sh
+```
 
-# Start React + Vite frontend (Terminal 2)
-cd frontend
+```powershell
+# Terminal 2 (Windows — React + Vite frontend)
+cd "D:\SEM3\bda project\urban-heat-intelligence\frontend"
 npm install
 npm run dev
 ```
